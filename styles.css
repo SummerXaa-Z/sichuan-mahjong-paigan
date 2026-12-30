@@ -390,6 +390,55 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* 每座即时分差浮动胶囊 */
+.score-delta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.25;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.score-delta[hidden] {
+  display: none !important;
+}
+
+.score-delta.is-pos {
+  background: rgb(16 185 129 / 0.24);
+  color: #6ee7b7;
+  border: 1px solid rgb(52 211 153 / 0.65);
+}
+
+.score-delta.is-neg {
+  background: rgb(244 63 94 / 0.24);
+  color: #fda4af;
+  border: 1px solid rgb(251 113 133 / 0.65);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .score-delta:not([hidden]) {
+    animation: scoreDeltaPop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .score-delta:not([hidden]) {
+    animation: none;
+  }
+}
+
+@keyframes scoreDeltaPop {
+  0% { opacity: 0; translate: 0 6px; scale: 0.9; }
+  20% { opacity: 1; translate: 0 0; scale: 1.05; }
+  100% { opacity: 1; translate: 0 0; scale: 1; }
+}
+
 .opp-side-body {
   display: flex;
   align-items: center;
@@ -840,6 +889,62 @@ button:disabled {
   gap: 8px;
 }
 
+/* 断点续局辅助按钮（祖母绿金次级强调 + 轻量化丢弃按钮） */
+.phase-actions .resume-session-btn,
+.resume-session-btn,
+.phase-actions .resume-discard-btn,
+.resume-discard-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-block-size: 30px;
+  padding: 4px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, scale 120ms ease-out;
+}
+
+.phase-actions .resume-session-btn,
+.resume-session-btn {
+  background: linear-gradient(180deg, rgb(22 108 78 / 0.94), rgb(11 63 45 / 0.96));
+  border: 1px solid rgb(245 214 142 / 0.72);
+  color: #fff6db;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 2px 10px rgb(16 185 129 / 0.28);
+}
+
+.phase-actions .resume-session-btn:hover:not(:disabled),
+.resume-session-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgb(28 130 94 / 0.96), rgb(14 78 56 / 0.98));
+  border-color: var(--gold-bright);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 4px 14px rgb(52 211 153 / 0.36);
+}
+
+.phase-actions .resume-discard-btn,
+.resume-discard-btn {
+  background: rgb(255 255 255 / 0.06);
+  border: 1px solid rgb(255 255 255 / 0.18);
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.phase-actions .resume-discard-btn:hover:not(:disabled),
+.resume-discard-btn:hover:not(:disabled) {
+  background: rgb(244 63 94 / 0.16);
+  border-color: rgb(251 113 133 / 0.52);
+  color: #fecdd3;
+}
+
+:where(.resume-session-btn, .resume-discard-btn):active:not(:disabled) {
+  scale: 0.97;
+}
+
 .table-toast {
   position: absolute;
   top: 16px;
@@ -889,10 +994,20 @@ button:disabled {
   box-shadow: 0 0 0 2px var(--gold-bright), 0 0 10px rgb(255 214 102 / 0.8), 0 2px 0 #9f927a;
 }
 
-.mini-tile.is-same-code {
-  box-shadow: 0 0 0 2px #38bdf8, 0 0 12px rgb(56 189 248 / 0.85), 0 2px 0 #9f927a;
+.mini-tile.is-same-code,
+.river .mini-tile.is-same-code,
+.opp-melds .mini-tile.is-same-code,
+.player-melds .mini-tile.is-same-code {
+  border-color: #fde047;
+  background: linear-gradient(180deg, #fffef5, #fef3c7);
+  box-shadow:
+    0 0 0 2px #facc15,
+    0 0 12px rgb(250 204 21 / 0.92),
+    0 2px 0 #854d0e;
+  filter: brightness(1.12) saturate(1.14);
   translate: 0 -2px;
-  z-index: 4;
+  scale: 1.06;
+  z-index: 6;
 }
 
 .mini-tile.is-concealed {
@@ -1158,7 +1273,7 @@ button:disabled {
   user-select: none;
   touch-action: pan-y;
   scroll-margin: 16px;
-  transition: translate 140ms ease-out, box-shadow 140ms ease-out, scale 140ms ease-out;
+  transition: translate 140ms ease-out, box-shadow 140ms ease-out, scale 140ms ease-out, opacity 140ms ease-out, filter 140ms ease-out;
 }
 
 .hand-tile:last-child {
@@ -1253,6 +1368,46 @@ button:disabled {
 
 .hand-tile.is-must-void-blocked {
   opacity: 0.62;
+}
+
+/* 四川换三张：已挑出同花色三张（翡翠金光 + 内角“换”微章）与非当前花色弱化 */
+.hand-tile.is-swap-picked:not(.is-dragging) {
+  translate: 0 -10px;
+  z-index: 8;
+  border-color: #6ee7b7;
+  box-shadow:
+    0 0 0 2.5px #34d399,
+    0 0 14px rgb(52 211 153 / 0.5),
+    inset 0 2px 0 #ffffff,
+    0 5px 0 var(--jade-back),
+    0 7px 0 var(--jade-back-dark),
+    0 14px 20px rgb(0 0 0 / 0.55);
+}
+
+.hand-tile.is-swap-picked::after {
+  content: "换";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: #10b981;
+  color: #052e16;
+  font-size: 8.5px;
+  font-weight: 900;
+  line-height: 1.3;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  pointer-events: none;
+}
+
+.hand-tile.is-swap-locked {
+  opacity: 0.42;
+  filter: grayscale(0.45);
+}
+
+.hand-tile.is-swap-locked:hover:not(.is-dragging) {
+  opacity: 0.68;
+  translate: 0 -3px;
 }
 
 .dock-hint {
@@ -1458,7 +1613,9 @@ dialog::backdrop {
   .wall-stack.is-head-target .stack-block,
   .wall-stack.is-tail-target .stack-block,
   .hand-tile.is-selected,
-  .hand-tile.is-kb-grabbed {
+  .hand-tile.is-kb-grabbed,
+  .hand-tile.is-swap-picked,
+  .mini-tile.is-same-code {
     outline: 3px solid Highlight;
     outline-offset: 2px;
   }

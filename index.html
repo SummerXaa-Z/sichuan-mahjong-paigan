@@ -87,6 +87,7 @@
             <span class="void-tag" data-void-tag="2" hidden></span>
             <span class="hu-tag" data-hu-tag="2" hidden>已胡</span>
             <span class="score-tag" data-score-tag="2">100分</span>
+            <span class="score-delta" data-score-delta="2" hidden aria-live="polite"></span>
           </div>
           <div class="opp-hand-row" id="opp-hand-2" aria-hidden="true"></div>
           <div class="opp-melds" id="melds-2"></div>
@@ -105,6 +106,7 @@
             <span class="void-tag" data-void-tag="3" hidden></span>
             <span class="hu-tag" data-hu-tag="3" hidden>已胡</span>
             <span class="score-tag" data-score-tag="3">100分</span>
+            <span class="score-delta" data-score-delta="3" hidden aria-live="polite"></span>
           </div>
           <div class="opp-side-body">
             <div class="opp-hand-col" id="opp-hand-3" aria-hidden="true"></div>
@@ -168,6 +170,7 @@
             <span class="void-tag" data-void-tag="1" hidden></span>
             <span class="hu-tag" data-hu-tag="1" hidden>已胡</span>
             <span class="score-tag" data-score-tag="1">100分</span>
+            <span class="score-delta" data-score-delta="1" hidden aria-live="polite"></span>
           </div>
           <div class="opp-side-body reverse">
             <div class="opp-hand-col" id="opp-hand-1" aria-hidden="true"></div>
@@ -206,6 +209,7 @@
         <span class="void-tag" data-void-tag="0" hidden></span>
         <span class="hu-tag" data-hu-tag="0" hidden>已胡</span>
         <span class="score-tag" data-score-tag="0">100分</span>
+        <span class="score-delta" data-score-delta="0" hidden aria-live="polite"></span>
         <button type="button" id="tenpai-pill" class="tenpai-pill" hidden></button>
         <span class="paigan-meter" id="paigan-meter" title="你手动理牌的整洁度与用时">
           整洁度 <strong id="tidy-score">--</strong> · 理牌 <strong id="sort-timer">0.0s</strong>
@@ -286,6 +290,13 @@
           <select id="setting-auto-sort">
             <option value="auto">自动按花色理牌（缺门自动归右）</option>
             <option value="manual">保持抓牌乱序（仅自动桌务，手理牌）</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="setting-swap-three">四川换三张（开局同花色换牌）</label>
+          <select id="setting-swap-three">
+            <option value="off">关闭（默认直入定缺）</option>
+            <option value="on">开启（开局同花色换三张）</option>
           </select>
         </div>
 
@@ -456,6 +467,7 @@
 
         <div class="mobile-toggle-row">
           <button type="button" class="icon-btn mobile-toggle-btn" id="btn-mobile-autosort">自动理牌：开</button>
+          <button type="button" class="icon-btn mobile-toggle-btn" id="btn-mobile-swap-three">换三张：关</button>
           <button type="button" class="icon-btn mobile-toggle-btn" id="btn-mobile-mute">音效：开</button>
         </div>
       </section>

@@ -322,14 +322,20 @@ button,
 
 .mobile-toggle-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .mobile-toggle-btn {
-  min-block-size: 44px;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  min-block-size: 44px;
+  padding: 6px 6px;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .mobile-action-grid {
@@ -612,6 +618,21 @@ button,
     padding: 0 3px;
   }
 
+  .seat-header .score-delta {
+    font-size: 9.5px;
+    padding: 0 4px;
+  }
+
+  .seat-header.vertical .score-delta,
+  body[data-table-mode="auto"] .seat-header.vertical .score-delta {
+    font-size: 8.5px;
+    padding: 0 3px;
+    line-height: 1.2;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* 自动桌瘦身牌墙（可见余墩递减，绝不抢占牌河空间） */
   body[data-table-mode="auto"] .wall-wrap {
     padding: 1px 2px;
@@ -719,6 +740,31 @@ button,
     box-shadow: 0 1.5px 0 #9f927a, 0 2px 3px rgb(0 0 0 / 0.32);
   }
 
+  body[data-table-mode="auto"] .river .mini-tile.is-last-discard {
+    border-color: var(--gold-bright);
+    box-shadow:
+      0 0 0 1.5px var(--gold-bright),
+      0 0 8px rgb(255 214 102 / 0.8),
+      0 1.5px 0 #9f927a;
+  }
+
+  .river .mini-tile.is-same-code,
+  .opp-melds .mini-tile.is-same-code,
+  .player-melds .mini-tile.is-same-code,
+  body[data-table-mode="auto"] .river .mini-tile.is-same-code,
+  body[data-table-mode="auto"] .opp-melds .mini-tile.is-same-code {
+    border-color: #fef08a;
+    background: linear-gradient(180deg, #fffef5, #fef3c7);
+    box-shadow:
+      0 0 0 2.5px #facc15,
+      0 0 14px rgb(250 204 21 / 0.96),
+      0 1.5px 0 #854d0e;
+    filter: brightness(1.14) saturate(1.18);
+    translate: 0 -2px;
+    scale: 1.08;
+    z-index: 8;
+  }
+
   /* 中央骰盘与行动区超紧凑化 */
   body[data-table-mode="auto"] .center-hub {
     padding: 5px 5px;
@@ -795,6 +841,26 @@ button,
     font-size: 13px;
   }
 
+  .phase-actions .resume-session-btn,
+  .phase-actions .resume-discard-btn {
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  body[data-table-mode="auto"] .phase-actions .resume-session-btn {
+    min-block-size: 36px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+  }
+
+  body[data-table-mode="auto"] .phase-actions .resume-discard-btn {
+    min-block-size: 30px;
+    padding: 3px 8px;
+    font-size: 10.5px;
+  }
+
   /* 2.4 手抓模式在移动端的温和留白优化 */
   body:not([data-table-mode="auto"]) .table-stage {
     padding: 4px 6px 2px;
@@ -818,6 +884,11 @@ button,
   .player-meta {
     gap: 5px;
     font-size: 12px;
+  }
+
+  .player-meta .score-delta {
+    font-size: 10px;
+    padding: 0 5px;
   }
 
   .paigan-meter {
@@ -963,6 +1034,19 @@ button,
       0 10px 16px rgb(0 0 0 / 0.54);
   }
 
+  .hand-tile.is-swap-picked:not(.is-dragging) {
+    translate: 0 -8px;
+    z-index: 8;
+    border-color: #6ee7b7;
+    box-shadow:
+      0 0 0 2.5px #34d399,
+      0 0 14px rgb(52 211 153 / 0.5),
+      inset 0 1.5px 0 #ffffff,
+      0 3.5px 0 var(--jade-back),
+      0 5px 0 var(--jade-back-dark),
+      0 10px 16px rgb(0 0 0 / 0.54);
+  }
+
   /* 新摸进张不加左缝（保持 7+7 对齐），改用耀金边框与醒目顶标 */
   .hand-tile.is-drawn-gap {
     margin-left: 0;
@@ -1056,6 +1140,17 @@ button,
     width: calc(100vw - 16px);
     max-height: calc(100dvh - 20px);
   }
+
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  .setting-row select {
+    width: 100%;
+    min-block-size: 40px;
+  }
 }
 
 /* 375px / 400px 窄屏顶栏精简余牌标签，避免未读红点撑挤 */
@@ -1070,6 +1165,12 @@ button,
   .hand-tile {
     width: clamp(39px, 12.2vw, 44px);
     height: clamp(54px, 16vw, 60px);
+  }
+
+  .mobile-toggle-btn {
+    font-size: 11px;
+    padding: 4px 4px;
+    white-space: normal;
   }
 }
 
@@ -1220,6 +1321,21 @@ button,
     font-size: 9.5px;
   }
 
+  .seat-header .score-delta,
+  .player-meta .score-delta {
+    font-size: 9px;
+    padding: 0 4px;
+    line-height: 1.2;
+  }
+
+  .seat-header.vertical .score-delta {
+    font-size: 8.5px;
+    padding: 0 3px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .wind-badge {
     width: 16px;
     height: 16px;
@@ -1284,9 +1400,25 @@ button,
     height: 20px;
   }
 
+  .river .mini-tile.is-same-code,
+  .opp-melds .mini-tile.is-same-code,
+  .player-melds .mini-tile.is-same-code {
+    border-color: #fef08a;
+    background: linear-gradient(180deg, #fffef5, #fef3c7);
+    box-shadow:
+      0 0 0 2px #facc15,
+      0 0 12px rgb(250 204 21 / 0.96),
+      0 1.5px 0 #854d0e;
+    filter: brightness(1.14) saturate(1.18);
+    translate: 0 -2px;
+    scale: 1.07;
+    z-index: 8;
+  }
+
   .center-hub {
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: center;
     padding: 4px 8px;
     gap: 6px;
@@ -1294,6 +1426,7 @@ button,
   }
 
   .compass-ring {
+    flex: 0 0 auto;
     padding: 12px 18px 16px;
     gap: 2px;
   }
@@ -1323,21 +1456,36 @@ button,
     display: none;
   }
 
+  .phase-card {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
   .phase-title {
     font-size: 11.5px;
   }
 
   .phase-actions {
     margin-top: 3px;
+    gap: 4px 5px;
   }
 
   .phase-actions .gold-btn {
-    min-block-size: 32px;
-    padding: 3px 12px;
-    font-size: 12px;
+    min-block-size: 28px;
+    padding: 2px 10px;
+    font-size: 11.5px;
+  }
+
+  .phase-actions .resume-session-btn,
+  .phase-actions .resume-discard-btn {
+    min-block-size: 28px;
+    padding: 2px 9px;
+    font-size: 11px;
+    line-height: 1.2;
   }
 
   .center-last-discard {
+    flex: 0 0 auto;
     padding: 2px 7px;
     gap: 5px;
     font-size: 10.5px;
@@ -1350,6 +1498,7 @@ button,
 
   /* 横屏底部玩家单排 14 张手牌工作台 */
   .player-dock {
+    position: relative;
     padding: 3px 8px 4px;
     gap: 3px;
   }
@@ -1375,9 +1524,18 @@ button,
   }
 
   .touch-tile-bar {
-    min-block-size: 32px;
-    padding: 2px 6px;
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 2px);
+    translate: -50% 0;
+    z-index: 26;
+    min-block-size: 30px;
+    padding: 2px 8px;
     gap: 5px;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    flex-wrap: nowrap;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 0.55);
   }
 
   .touch-tile-bar.is-idle {
@@ -1443,6 +1601,11 @@ button,
     translate: 0 -6px;
   }
 
+  .hand-tile.is-swap-picked:not(.is-dragging) {
+    translate: 0 -6px;
+    z-index: 8;
+  }
+
   .review-dialog {
     width: 100vw;
     max-width: 100vw;
@@ -1463,11 +1626,17 @@ button,
  * ========================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
+  .score-delta {
+    animation: none !important;
+  }
+
   .touch-tile-bar button,
   .mobile-menu-dialog *,
   .mobile-menu-trigger,
   .tenpai-pill,
-  .hand-tile {
+  .hand-tile,
+  .resume-session-btn,
+  .resume-discard-btn {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -1482,12 +1651,20 @@ button,
   .touch-tile-bar .touch-discard-btn,
   .touch-tile-bar button.is-discard,
   .hand-tile.is-drawn-gap,
+  .hand-tile.is-swap-picked,
+  .mini-tile.is-same-code,
+  .resume-session-btn,
   .mobile-action-btn.accent-btn,
   .tenpai-pill,
   .center-last-discard {
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: 1px;
+  }
+
+  .score-delta.is-pos,
+  .score-delta.is-neg {
+    border-color: CanvasText;
   }
 
   .mobile-menu-header::before {

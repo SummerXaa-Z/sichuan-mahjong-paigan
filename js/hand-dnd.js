@@ -12,6 +12,7 @@
 const REDUCED_MOTION_QUERY = window.matchMedia('(prefers-reduced-motion: reduce)');
 const DRAG_THRESHOLD = 7;
 const DISCARD_UP_THRESHOLD = -62;
+const TOUCH_DISCARD_UP_THRESHOLD = -44;
 
 function prefersReducedMotion() {
   return REDUCED_MOTION_QUERY.matches;
@@ -48,6 +49,8 @@ export class HandReorderController {
     this.announce = opts.announce;
     this.onPickSound = opts.onPickSound || (() => {});
     this.onSnapSound = opts.onSnapSound || (() => {});
+    this.isSwapSelecting = opts.isSwapSelecting || (() => false);
+    this.onSwapToggle = opts.onSwapToggle || (() => {});
 
     this.selectedId = null;
     this.drag = null;
@@ -108,7 +111,8 @@ export class HandReorderController {
     tile.getAnimations().forEach((a) => a.finish());
 
     const isTouch = e.pointerType === 'touch';
-    const touchDragAllowed = !isTouch || tile.classList.contains('is-selected');
+    const isSwapMode = this.isSwapSelecting();
+    const touchDragAllowed = !isSwapMode && (!isTouch || tile.classList.contains('is-selected'));
 
     this.drag = {
       pointerId: e.pointerId,
@@ -166,8 +170,9 @@ export class HandReorderController {
     const scrollDelta = this.container.scrollLeft - d.startScrollLeft;
     d.tile.style.translate = `${dx + scrollDelta}px ${dy}px`;
 
-    // 判断是否进入“上滑出牌”意图
-    const allowDiscard = this.canDiscard() && dy < DISCARD_UP_THRESHOLD && Math.abs(dy) > Math.abs(dx) * 0.85;
+    // 判断是否进入“上滑出牌”意图（移动端触控采用更顺手的 -44px 阈值）
+    const upThreshold = d.pointerType === 'touch' ? TOUCH_DISCARD_UP_THRESHOLD : DISCARD_UP_THRESHOLD;
+    const allowDiscard = this.canDiscard() && dy < upThreshold && Math.abs(dy) > Math.abs(dx) * 0.85;
     if (allowDiscard !== d.discardArmed) {
       d.discardArmed = allowDiscard;
       d.tile.classList.toggle('is-discard-armed', allowDiscard);
@@ -187,9 +192,15 @@ export class HandReorderController {
     if (!d || e.pointerId !== d.pointerId) return;
 
     if (!d.active) {
-      // 普通点击：未选中则选中抬起，已选中且可出牌则直接打出！
+      // 换三张多选阶段：轻点直接切换该牌的换牌勾选态
       const tileId = d.tileId;
       this.cleanupDragState();
+      if (this.isSwapSelecting()) {
+        this.onPickSound();
+        this.onSwapToggle(tileId);
+        return;
+      }
+      // 普通点击：未选中则选中抬起，已选中且可出牌则直接打出！
       if (this.canDiscard() && this.selectedId === tileId) {
         this.clearSelection();
         this.onDiscard(tileId);
@@ -515,10 +526,13 @@ export class HandReorderController {
       return;
     }
 
-    // Enter：抓牌状态下放下；非抓牌且轮到出牌则打出该牌
+    // Enter：换三张阶段切换勾选；抓牌状态下放下；非抓牌且轮到出牌则打出该牌
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (this.kbGrab && this.kbGrab.tile === tile) {
+      if (this.isSwapSelecting()) {
+        this.onPickSound();
+        this.onSwapToggle(tile.dataset.tileId);
+      } else if (this.kbGrab && this.kbGrab.tile === tile) {
         this.endKeyboardGrab(false);
       } else if (this.canDiscard()) {
         this.clearSelection();
