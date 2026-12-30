@@ -25,6 +25,7 @@ import {
 } from '../js/auto-table.js';
 import { simulateBranchFromSnapshot } from '../js/replay.js';
 import { chooseAiVoidSuit } from '../js/ai.js';
+import { MahjongSound } from '../js/sound.js';
 
 function makeHand(spec) {
   const map = { w: 'wan', t: 'tiao', p: 'tong' };
@@ -40,10 +41,12 @@ function makeHand(spec) {
   return out;
 }
 
-test('移动端视口检测与桌务偏好默认值/损坏容错', () => {
+test('移动端视口检测（含横屏手机）与桌务偏好默认值/损坏容错', () => {
   assert.equal(detectMobileViewport(undefined), false);
-  assert.equal(detectMobileViewport({ innerWidth: 390 }), true);
-  assert.equal(detectMobileViewport({ innerWidth: 1280 }), false);
+  assert.equal(detectMobileViewport({ innerWidth: 390, innerHeight: 844 }), true);
+  assert.equal(detectMobileViewport({ innerWidth: 844, innerHeight: 390 }), true);
+  assert.equal(detectMobileViewport({ innerWidth: 375, innerHeight: 812 }), true);
+  assert.equal(detectMobileViewport({ innerWidth: 1280, innerHeight: 800 }), false);
 
   assert.deepEqual(createDefaultTablePrefs(true), {
     tableMode: 'auto',
@@ -172,4 +175,85 @@ test('自动麻将桌完整开局至血战到底端到端流程（同种子 108 
     400,
   );
   assert.ok(Array.isArray(outcome.timeline) && outcome.timeline.length > 10);
+});
+
+test('音效引擎：静音状态持久化、损坏存储回退、iOS interrupted 解锁与触觉安全降级', () => {
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  const prevAudio = globalThis.AudioContext;
+  const prevNav = globalThis.navigator;
+  let resumeCalls = 0;
+  let bufferStarts = 0;
+  let vibratedWith = null;
+
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'interrupted';
+      this.destination = {};
+      this.currentTime = 0;
+      this.sampleRate = 44100;
+    }
+    resume() {
+      resumeCalls++;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+    createBuffer() {
+      return { getChannelData: () => new Float32Array(1) };
+    }
+    createBufferSource() {
+      return {
+        connect() {},
+        start() {
+          bufferStarts++;
+        },
+        stop() {},
+      };
+    }
+  }
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+    });
+    globalThis.AudioContext = FakeAudioContext;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        vibrate: (p) => {
+          vibratedWith = p;
+          return true;
+        },
+      },
+    });
+
+    // 1. 默认未静音，可正常解锁 iOS interrupted 状态并触觉反馈
+    const s1 = new MahjongSound();
+    assert.equal(s1.muted, false);
+    const ctx = s1.unlock();
+    assert.ok(ctx);
+    assert.equal(resumeCalls, 1);
+    assert.equal(bufferStarts, 1);
+    assert.equal(s1.vibrate(14), true);
+    assert.equal(vibratedWith, 14);
+
+    // 2. 切换静音后持久化并在新实例回读，静音下禁用 vibrate
+    s1.setMuted(true);
+    assert.equal(s1.vibrate(18), false);
+    const s2 = new MahjongSound();
+    assert.equal(s2.muted, true);
+
+    // 3. 损坏存储安全回退为 false 不抛异常
+    store.set('mahjong-paigan-sound-v1', '{corrupt-json');
+    const s3 = new MahjongSound();
+    assert.equal(s3.muted, false);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage });
+    globalThis.AudioContext = prevAudio;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
 });

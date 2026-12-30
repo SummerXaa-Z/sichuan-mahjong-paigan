@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="32%" r="72%">
+      <stop offset="0%" stop-color="#155e44" />
+      <stop offset="56%" stop-color="#0d3527" />
+      <stop offset="100%" stop-color="#0b1412" />
+    </radialGradient>
+    <linearGradient id="jadeSide" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#229162" />
+      <stop offset="55%" stop-color="#156c48" />
+      <stop offset="100%" stop-color="#0c432c" />
+    </linearGradient>
+    <linearGradient id="ivoryFace" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fffef9" />
+      <stop offset="78%" stop-color="#f6efe0" />
+      <stop offset="100%" stop-color="#e5d8bc" />
+    </linearGradient>
+    <linearGradient id="goldTrim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffe9a8" />
+      <stop offset="50%" stop-color="#e2b85c" />
+      <stop offset="100%" stop-color="#b88424" />
+    </linearGradient>
+    <filter id="tileShadow" x="-15%" y="-12%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#020806" flood-opacity="0.62" />
+    </filter>
+  </defs>
+
+  <!-- Full-bleed emerald parlor backdrop (maskable-safe) -->
+  <rect width="512" height="512" rx="104" fill="url(#bgGlow)" />
+  <rect x="24" y="24" width="464" height="464" rx="84" fill="none" stroke="url(#goldTrim)" stroke-opacity="0.34" stroke-width="4" />
+
+  <!-- Sculpted 3D Mahjong Tile centered inside maskable safe zone -->
+  <g filter="url(#tileShadow)">
+    <!-- Jade back thickness -->
+    <rect x="122" y="92" width="268" height="344" rx="34" fill="url(#jadeSide)" />
+    <!-- Subtle inner ivory mid-layer rim -->
+    <rect x="122" y="82" width="268" height="332" rx="32" fill="#d8ccb3" />
+    <!-- Ivory face -->
+    <rect x="126" y="76" width="260" height="324" rx="28" fill="url(#ivoryFace)" stroke="#fffdf7" stroke-width="3" />
+    <!-- Delicate inner gold hairline -->
+    <rect x="142" y="92" width="228" height="292" rx="18" fill="none" stroke="#d9c69e" stroke-width="2" />
+  </g>
+
+  <!-- Traditional One-Character ("一") -->
+  <rect x="188" y="138" width="136" height="24" rx="11" fill="#18222e" />
+  <rect x="196" y="142" width="120" height="5" rx="2.5" fill="#3a4c60" opacity="0.45" />
+
+  <!-- Bold Crimson Wan ("萬") -->
+  <text
+    x="256"
+    y="334"
+    text-anchor="middle"
+    font-family="'Kaiti SC','STKaiti','Songti SC','Noto Serif SC',serif"
+    font-size="168"
+    font-weight="900"
+    fill="#be1e2d"
+  >萬</text>
+
+  <!-- Mini red-gold parlor seal stamp ("牌感") -->
+  <g transform="translate(330, 86)">
+    <rect x="0" y="0" width="54" height="54" rx="12" fill="#a8201c" stroke="url(#goldTrim)" stroke-width="3" />
+    <text
+      x="27"
+      y="37"
+      text-anchor="middle"
+      font-family="'Kaiti SC','STKaiti','Songti SC',serif"
+      font-size="28"
+      font-weight="900"
+      fill="#fff3cf"
+    >牌</text>
+  </g>
+</svg>

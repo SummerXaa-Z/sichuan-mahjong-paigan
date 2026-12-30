@@ -13,7 +13,8 @@ import { SUITS } from './tiles.js';
 import { SEATS } from './rules.js';
 
 const MOBILE_MAX_WIDTH_PX = 640;
-const MOBILE_MEDIA_QUERY = `(max-width: ${MOBILE_MAX_WIDTH_PX}px)`;
+const MOBILE_MEDIA_QUERY =
+  '(max-width: 640px), ((max-height: 500px) and (pointer: coarse))';
 const VALID_TABLE_MODES = new Set(['auto', 'manual']);
 const SUIT_ORDER = Object.fromEntries(SUITS.map((suit, index) => [suit, index]));
 
@@ -36,18 +37,20 @@ function toFiniteNumber(value) {
 }
 
 /**
- * 1. 检测当前是否为移动端窄视口（<= 640px）
- * 在 Node / SSR 或无 window 环境下安全返回 false。
+ * 1. 检测当前是否为移动端窄视口（竖屏宽度 <= 640px，或横屏短边 <= 640px / 触控横屏媒体查询）
+ * 在桌面端（如 1280×800）与 Node / SSR 或无 window 环境下安全返回 false。
  */
 export function detectMobileViewport(win = globalThis.window) {
   if (!win || typeof win !== 'object') return false;
 
   try {
-    if (
-      typeof win.innerWidth === 'number' &&
-      Number.isFinite(win.innerWidth) &&
-      win.innerWidth <= MOBILE_MAX_WIDTH_PX
-    ) {
+    const hasWidth = typeof win.innerWidth === 'number' && Number.isFinite(win.innerWidth);
+    const hasHeight = typeof win.innerHeight === 'number' && Number.isFinite(win.innerHeight);
+
+    if (hasWidth && win.innerWidth <= MOBILE_MAX_WIDTH_PX) {
+      return true;
+    }
+    if (hasWidth && hasHeight && Math.min(win.innerWidth, win.innerHeight) <= MOBILE_MAX_WIDTH_PX) {
       return true;
     }
   } catch {

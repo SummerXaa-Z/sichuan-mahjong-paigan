@@ -178,7 +178,7 @@ export class HandReorderController {
       this.clearDropMarker();
       d.targetRef = null;
     } else {
-      this.updateDropSpot(e.clientX);
+      this.updateDropSpot(e.clientX, e.clientY);
     }
   }
 
@@ -277,9 +277,9 @@ export class HandReorderController {
   }
 
   /**
-   * 通过布局中点 (offsetLeft + offsetWidth / 2) 计算落点并更新固定定位金色插槽标线
+   * 通过布局中点计算落点并更新固定定位金色插槽标线（同时支持单行桌面与 2 行 7+7 移动端手牌）
    */
-  updateDropSpot(clientX) {
+  updateDropSpot(clientX, clientY = null) {
     const d = this.drag;
     if (!d) return;
     const containerRect = this.container.getBoundingClientRect();
@@ -288,13 +288,41 @@ export class HandReorderController {
       clampedClientX - containerRect.left - this.container.clientLeft + this.container.scrollLeft;
 
     const siblings = this.getTileElements();
+    if (siblings.length === 0) return;
+
+    // 检测是否换行成多行（例如移动端 7+7 双排手牌），若是则按最近行筛选
+    let rowSiblings = siblings;
+    const firstTop = siblings[0].offsetTop;
+    const isWrapped = siblings.some((el) => Math.abs(el.offsetTop - firstTop) > el.offsetHeight * 0.45);
+    if (isWrapped && typeof clientY === 'number') {
+      const pointerInContentY =
+        clientY - containerRect.top - this.container.clientTop + this.container.scrollTop;
+      const rows = [];
+      for (const item of siblings) {
+        const centerY = item.offsetTop + item.offsetHeight / 2;
+        let group = rows.find((r) => Math.abs(r.centerY - centerY) < item.offsetHeight * 0.5);
+        if (!group) {
+          group = { centerY, items: [] };
+          rows.push(group);
+        }
+        group.items.push(item);
+      }
+      rows.sort((a, b) => Math.abs(a.centerY - pointerInContentY) - Math.abs(b.centerY - pointerInContentY));
+      if (rows[0]) rowSiblings = rows[0].items;
+    }
+
     let refNode = null;
-    for (const item of siblings) {
+    for (const item of rowSiblings) {
       const midpoint = item.offsetLeft + item.offsetWidth / 2;
       if (pointerInContentX < midpoint) {
         refNode = item;
         break;
       }
+    }
+    // 若落在某一行（非最后一行）末尾，插入点应为该行最后一张的下一兄弟节点（而非整组末尾）
+    if (refNode === null && rowSiblings !== siblings) {
+      const lastInRow = rowSiblings[rowSiblings.length - 1];
+      refNode = lastInRow.nextElementSibling || null;
     }
 
     d.targetRef = refNode;
@@ -310,14 +338,15 @@ export class HandReorderController {
     let markerTop;
     let markerHeight;
 
-    if (refNode) {
+    if (refNode && rowSiblings.includes(refNode)) {
       const nextRect = refNode.getBoundingClientRect();
-      const prevEl = refNode.previousElementSibling;
+      const idxInRow = rowSiblings.indexOf(refNode);
+      const prevEl = idxInRow > 0 ? rowSiblings[idxInRow - 1] : null;
       if (prevEl && prevEl !== d.tile) {
         const prevRect = prevEl.getBoundingClientRect();
         markerX = (prevRect.right + nextRect.left) / 2;
-      } else if (prevEl === d.tile && prevEl.previousElementSibling) {
-        const prev2Rect = prevEl.previousElementSibling.getBoundingClientRect();
+      } else if (prevEl === d.tile && idxInRow > 1) {
+        const prev2Rect = rowSiblings[idxInRow - 2].getBoundingClientRect();
         markerX = (prev2Rect.right + nextRect.left) / 2;
       } else {
         markerX = nextRect.left - 3;
@@ -325,7 +354,7 @@ export class HandReorderController {
       markerTop = nextRect.top;
       markerHeight = nextRect.height;
     } else {
-      const last = siblings[siblings.length - 1];
+      const last = rowSiblings[rowSiblings.length - 1];
       const lastRect = last.getBoundingClientRect();
       markerX = lastRect.right + 4;
       markerTop = lastRect.top;
@@ -372,7 +401,7 @@ export class HandReorderController {
             const dy = d.lastY - d.startY;
             const scrollDelta = this.container.scrollLeft - d.startScrollLeft;
             d.tile.style.translate = `${dx + scrollDelta}px ${dy}px`;
-            if (!d.discardArmed) this.updateDropSpot(d.lastX);
+            if (!d.discardArmed) this.updateDropSpot(d.lastX, d.lastY);
           }
         }
       }

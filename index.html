@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0b1412">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="牌感麻将">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg">
   <title>牌感 · 四川血战麻将实战训练场</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./review.css">
@@ -131,6 +135,8 @@
                 <div class="dice-summary" id="dice-summary">待掷骰</div>
               </div>
 
+              <div id="center-last-discard" class="center-last-discard" hidden aria-live="polite"></div>
+
               <ol class="flow-stepper" id="flow-stepper" aria-label="练牌感流程进度">
                 <li data-flow-step="dice">1.掷骰</li>
                 <li data-flow-step="wall">2.选开门</li>
@@ -200,6 +206,7 @@
         <span class="void-tag" data-void-tag="0" hidden></span>
         <span class="hu-tag" data-hu-tag="0" hidden>已胡</span>
         <span class="score-tag" data-score-tag="0">100分</span>
+        <button type="button" id="tenpai-pill" class="tenpai-pill" hidden></button>
         <span class="paigan-meter" id="paigan-meter" title="你手动理牌的整洁度与用时">
           整洁度 <strong id="tidy-score">--</strong> · 理牌 <strong id="sort-timer">0.0s</strong>
         </span>
