@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>牌感 · 四川血战麻将实战训练场</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./review.css">
+</head>
+<body>
+  <div id="live-polite" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <div id="live-assertive" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-seal" aria-hidden="true">牌感</span>
+      <div class="brand-text">
+        <h1>四川血战 · 练牌感训练场</h1>
+        <p class="brand-sub">自己判开门 · 牌墙手抓 · 绝不自动理牌</p>
+      </div>
+    </div>
+
+    <div class="mode-controls" role="group" aria-label="训练模式与辅助等级">
+      <div class="segmented" role="group" aria-label="玩法模式">
+        <button type="button" class="seg-btn is-active" data-game-mode="full" aria-pressed="true">完整血战局</button>
+        <button type="button" class="seg-btn" data-game-mode="drill" aria-pressed="false">开局速练</button>
+      </div>
+      <div class="segmented" role="group" aria-label="辅助强度">
+        <button type="button" class="seg-btn is-active" data-coach-mode="coach" aria-pressed="true">教练模式</button>
+        <button type="button" class="seg-btn" data-coach-mode="strict" aria-pressed="false">严苛实战</button>
+      </div>
+      <label class="style-picker" for="style-mode-select">
+        <span>牌风</span>
+        <select id="style-mode-select" aria-label="选择你的打牌风格与评测目标">
+          <option value="adaptive" selected>顺我习惯（自适应）</option>
+          <option value="fast_safe">稳健小胡流</option>
+          <option value="big_hand">极致大牌流</option>
+          <option value="balanced">均衡实效流</option>
+          <option value="custom">自定义权重</option>
+        </select>
+      </label>
+    </div>
+
+    <nav class="topbar-actions" aria-label="工具栏">
+      <div class="stat-pill" title="开局方位+数墩连续一次命中">
+        <span class="stat-label">连对</span>
+        <strong id="hud-streak">0</strong>
+      </div>
+      <div class="stat-pill" title="牌墙当前剩余张数">
+        <span class="stat-label">余牌</span>
+        <strong id="hud-remaining">108</strong>
+      </div>
+      <button type="button" class="stat-pill seed-pill seed-pill-btn" id="btn-seed-replay" title="点击输入指定种子或用同一副牌二刷对照">
+        <span class="stat-label">牌局</span>
+        <strong id="hud-seed">----</strong>
+      </button>
+      <button type="button" class="icon-btn" id="btn-rules" command="show-modal" commandfor="rules-dialog">口诀与设置</button>
+      <button type="button" class="icon-btn" id="btn-stats" command="show-modal" commandfor="stats-dialog">牌感成绩</button>
+      <button type="button" class="icon-btn accent-btn" id="btn-review-studio">复盘评测室</button>
+      <button type="button" class="icon-btn" id="btn-mistake-drill">错题与残局<span id="mistake-badge" class="btn-badge" hidden>0</span></button>
+      <button type="button" class="icon-btn" id="btn-mute" aria-pressed="false" aria-label="切换音效">音效开</button>
+      <button type="button" class="primary-btn compact" id="btn-new-round">新一局</button>
+    </nav>
+  </header>
+
+  <main class="table-stage">
+    <div class="table-frame">
+      <div class="felt-table" id="felt-table">
+        <!-- 顶部：北家（对家）信息、暗牌与北墙 -->
+        <section class="seat-zone seat-top" data-seat="2" aria-label="对家北座">
+          <div class="seat-header">
+            <span class="wind-badge" data-seat-wind="2">北</span>
+            <span class="seat-name">对家</span>
+            <span class="dealer-tag" data-dealer-tag="2" hidden>庄</span>
+            <span class="void-tag" data-void-tag="2" hidden></span>
+            <span class="hu-tag" data-hu-tag="2" hidden>已胡</span>
+            <span class="score-tag" data-score-tag="2">100分</span>
+          </div>
+          <div class="opp-hand-row" id="opp-hand-2" aria-hidden="true"></div>
+          <div class="opp-melds" id="melds-2"></div>
+          <div class="wall-wrap wall-wrap-north" data-wall-seat="2">
+            <button type="button" class="wall-select-btn" data-select-wall="2" hidden>选北墙（对家）开门</button>
+            <div class="wall-track wall-horizontal wall-north" id="wall-2" role="group" aria-label="北墙 14 墩"></div>
+          </div>
+        </section>
+
+        <!-- 中间三列：西家（左） | 牌河与中央骰盘 | 东家（右） -->
+        <section class="seat-zone seat-left" data-seat="3" aria-label="上家西座">
+          <div class="seat-header vertical">
+            <span class="wind-badge" data-seat-wind="3">西</span>
+            <span class="seat-name">上家</span>
+            <span class="dealer-tag" data-dealer-tag="3" hidden>庄</span>
+            <span class="void-tag" data-void-tag="3" hidden></span>
+            <span class="hu-tag" data-hu-tag="3" hidden>已胡</span>
+            <span class="score-tag" data-score-tag="3">100分</span>
+          </div>
+          <div class="opp-side-body">
+            <div class="opp-hand-col" id="opp-hand-3" aria-hidden="true"></div>
+            <div class="opp-melds vertical" id="melds-3"></div>
+            <div class="wall-wrap wall-wrap-west" data-wall-seat="3">
+              <button type="button" class="wall-select-btn" data-select-wall="3" hidden>选西墙开门</button>
+              <div class="wall-track wall-vertical wall-west" id="wall-3" role="group" aria-label="西墙 13 墩"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="center-arena" aria-label="牌桌中央与出牌区">
+          <div class="river river-top" id="river-2" aria-label="对家出牌区"></div>
+          <div class="river-middle">
+            <div class="river river-left" id="river-3" aria-label="上家出牌区"></div>
+
+            <div class="center-hub" id="center-hub">
+              <div class="compass-ring">
+                <span class="compass-pos c-north" data-compass-seat="2">北</span>
+                <span class="compass-pos c-west" data-compass-seat="3">西</span>
+                <span class="compass-pos c-east" data-compass-seat="1">东</span>
+                <span class="compass-pos c-south" data-compass-seat="0">南</span>
+
+                <div class="dice-tray" id="dice-tray" aria-label="骰子结果">
+                  <div class="die" id="die-1" data-value="1" aria-hidden="true"></div>
+                  <div class="die" id="die-2" data-value="1" aria-hidden="true"></div>
+                </div>
+                <div class="dice-summary" id="dice-summary">待掷骰</div>
+              </div>
+
+              <ol class="flow-stepper" id="flow-stepper" aria-label="练牌感流程进度">
+                <li data-flow-step="dice">1.掷骰</li>
+                <li data-flow-step="wall">2.选开门</li>
+                <li data-flow-step="stack">3.数墩</li>
+                <li data-flow-step="deal">4.手抓</li>
+                <li data-flow-step="void">5.理牌定缺</li>
+                <li data-flow-step="play">6.血战</li>
+              </ol>
+
+              <div class="phase-card" id="phase-card">
+                <div class="phase-title" id="phase-title">准备开局</div>
+                <p class="phase-desc" id="phase-desc">点击下方掷两颗骰子，亲自判断开门方位、数墩切口并手抓牌墙。</p>
+                <div class="phase-actions" id="phase-actions">
+                  <button type="button" class="gold-btn" id="btn-roll-dice">掷骰开局</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="river river-right" id="river-1" aria-label="下家出牌区"></div>
+          </div>
+          <div class="river river-bottom" id="river-0" aria-label="我的出牌区"></div>
+        </section>
+
+        <section class="seat-zone seat-right" data-seat="1" aria-label="下家东座">
+          <div class="seat-header vertical">
+            <span class="wind-badge" data-seat-wind="1">东</span>
+            <span class="seat-name">下家</span>
+            <span class="dealer-tag" data-dealer-tag="1" hidden>庄</span>
+            <span class="void-tag" data-void-tag="1" hidden></span>
+            <span class="hu-tag" data-hu-tag="1" hidden>已胡</span>
+            <span class="score-tag" data-score-tag="1">100分</span>
+          </div>
+          <div class="opp-side-body reverse">
+            <div class="opp-hand-col" id="opp-hand-1" aria-hidden="true"></div>
+            <div class="opp-melds vertical" id="melds-1"></div>
+            <div class="wall-wrap wall-wrap-east" data-wall-seat="1">
+              <button type="button" class="wall-select-btn" data-select-wall="1" hidden>选东墙开门</button>
+              <div class="wall-track wall-vertical wall-east" id="wall-1" role="group" aria-label="东墙 13 墩"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 底部：南墙（自己面前 14 墩） -->
+        <section class="seat-zone seat-bottom" data-seat="0" aria-label="面前南墙">
+          <div class="wall-wrap wall-wrap-south" data-wall-seat="0">
+            <button type="button" class="wall-select-btn" data-select-wall="0" hidden>选南墙（面前）开门</button>
+            <div class="wall-track wall-horizontal wall-south" id="wall-0" role="group" aria-label="南墙 14 墩"></div>
+          </div>
+        </section>
+
+        <div id="table-callout" class="table-callout" aria-hidden="true" hidden></div>
+      </div>
+    </div>
+
+    <!-- 反馈浮条（无障碍、非阻断、放在牌桌上方边缘） -->
+    <div class="table-toast" id="table-toast" hidden></div>
+  </main>
+
+  <!-- 玩家手牌工作台：单独在 table-stage 外，确保祖先无 transform/filter/contain，drop-marker 坐标精准 -->
+  <section class="player-dock" aria-label="我的手牌与操作区">
+    <div id="fork-banner" class="fork-banner" hidden></div>
+    <div class="dock-top-bar">
+      <div class="player-meta">
+        <span class="wind-badge is-self" data-seat-wind="0">南</span>
+        <strong>自己</strong>
+        <span class="dealer-tag" data-dealer-tag="0" hidden>庄</span>
+        <span class="void-tag" data-void-tag="0" hidden></span>
+        <span class="hu-tag" data-hu-tag="0" hidden>已胡</span>
+        <span class="score-tag" data-score-tag="0">100分</span>
+        <span class="paigan-meter" id="paigan-meter" title="你手动理牌的整洁度与用时">
+          整洁度 <strong id="tidy-score">--</strong> · 理牌 <strong id="sort-timer">0.0s</strong>
+        </span>
+      </div>
+
+      <div id="live-eval-slot" class="live-eval-slot" aria-live="polite"></div>
+
+      <!-- 吃/碰/杠/胡/定缺等动作浮条 -->
+      <div class="action-bar" id="action-bar" aria-label="当前可执行动作"></div>
+
+      <div class="dock-tools">
+        <button type="button" class="ghost-btn" id="btn-check-wait" disabled>查叫复盘</button>
+        <button type="button" class="ghost-btn" id="btn-coach-demo" hidden>演示数法</button>
+      </div>
+    </div>
+
+    <div class="hand-tray">
+      <div class="player-melds" id="melds-0" aria-label="我的碰杠副露"></div>
+      <div class="hand-row" id="player-hand" role="group" aria-label="我的手牌（按原始抓牌顺序，可拖拽或键盘手动理牌）"></div>
+    </div>
+
+    <p class="dock-hint" id="dock-hint">
+      手感说明：按住手牌左右拖动插牌（绝不自动排序） · 轮到出牌时双击或向上拖直接打出 · 键盘 Tab 选中后按 Space 拿起 + ←/→ 移位 + Enter 出牌
+    </p>
+  </section>
+
+  <!-- 原生 Dialog：口诀与设置 -->
+  <dialog id="rules-dialog" class="modal-dialog" closedby="any" aria-labelledby="rules-title">
+    <div class="modal-header">
+      <h1 id="rules-title">麻将牌感口诀 & 规则设置</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="modal-body">
+      <section class="rule-block">
+        <h2>一、掷骰判开门方位（逆时针）</h2>
+        <p>以<strong>庄家为 1</strong>，按 <strong>南 → 东 → 北 → 西</strong> 逆时针数到两颗骰子总点数：</p>
+        <ul class="formula-list">
+          <li><strong>5、9 点</strong>：庄家面前开门（自己坐庄即南墙）</li>
+          <li><strong>2、6、10 点</strong>：下家开门（东墙）</li>
+          <li><strong>3、7、11 点</strong>：对家开门（北墙）</li>
+          <li><strong>4、8、12 点</strong>：上家开门（西墙）</li>
+        </ul>
+      </section>
+
+      <section class="rule-block">
+        <h2>二、牌墙数墩留墩（顺时针）</h2>
+        <p>找到开门墙后，面对该面牌墙<strong>从右往左</strong>（即绕桌<strong>顺时针</strong>方向）留出对应墩数，从<strong>紧接着的下一墩</strong>开始抓牌（每次 2 墩 4 张，第 4 轮庄家跳牌抓 2 张）。杠后从起抓口<strong>反方向（尾端）</strong>补岭上牌。</p>
+      </section>
+
+      <section class="rule-block">
+        <h2>三、四川血战番型口径</h2>
+        <p>仅计核心血战番型（<strong>平胡、对对胡/大对儿、清一色、暗七对/龙七对、金钩钓、杠与根、杠上花/炮、抢杠胡、自摸</strong>），<strong>不计断幺九、门前清等杂番</strong>。</p>
+      </section>
+
+      <section class="rule-block">
+        <h2>四、训练与牌风设置（立即作用于下一局 / 评测视角）</h2>
+        <div class="setting-row">
+          <label for="setting-count-rule">数墩留墩口径</label>
+          <select id="setting-count-rule">
+            <option value="sum">两骰之和留墩（四川桌面最常见）</option>
+            <option value="min">两骰较小点数留墩（国标/部分地区）</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="setting-dealer-rule">坐庄方式</label>
+          <select id="setting-dealer-rule">
+            <option value="self">始终我坐庄（方便专练南座视角）</option>
+            <option value="rotate">四家随机/轮庄（全视角真练方位感）</option>
+          </select>
+        </div>
+
+        <div class="style-tuning-block">
+          <h3>个人牌风微调（灵活定制评测权重）</h3>
+          <p class="style-tuning-hint">拖动任一滑块即切入「自定义权重」；也可在顶栏或复盘室随时切回「顺我习惯」或预设流派。</p>
+
+          <div class="slider-grid">
+            <div class="slider-row">
+              <div class="slider-head">
+                <label for="slider-speed">速度 / 快胡权重 <span class="slider-sub">最大进张、尽快听牌落袋</span></label>
+                <output id="val-speed" class="slider-output" for="slider-speed">65</output>
+              </div>
+              <input type="range" id="slider-speed" class="style-slider is-speed" min="0" max="100" step="1" value="65">
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <label for="slider-bighand">大牌 / 番型权重 <span class="slider-sub">清一色、大对儿、七对、杠根</span></label>
+                <output id="val-bighand" class="slider-output" for="slider-bighand">55</output>
+              </div>
+              <input type="range" id="slider-bighand" class="style-slider is-bighand" min="0" max="100" step="1" value="55">
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <label for="slider-safety">安全 / 防点炮权重 <span class="slider-sub">中后盘控险、优先避炮</span></label>
+                <output id="val-safety" class="slider-output" for="slider-safety">60</output>
+              </div>
+              <input type="range" id="slider-safety" class="style-slider is-safety" min="0" max="100" step="1" value="60">
+            </div>
+          </div>
+
+          <div class="style-tuning-footer">
+            <p id="style-persona-preview" class="style-persona-preview" aria-live="polite">当前牌风：顺我习惯（自适应）· 速度 65 / 大牌 55 / 安全 60</p>
+            <button type="button" class="ghost-btn" id="btn-reset-habits">重置已学习习惯</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="modal-footer">
+      <form method="dialog">
+        <button type="submit" class="gold-btn" autofocus>知道了</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：牌感成绩单 -->
+  <dialog id="stats-dialog" class="modal-dialog" closedby="any" aria-labelledby="stats-title">
+    <div class="modal-header">
+      <h1 id="stats-title">牌感体检报告</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="modal-body" id="stats-body"></div>
+    <div class="modal-footer">
+      <button type="button" class="ghost-btn" id="btn-reset-stats">清空记录</button>
+      <form method="dialog">
+        <button type="submit" class="gold-btn" autofocus>返回牌桌</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：查叫复盘（教练模式） -->
+  <dialog id="wait-dialog" class="modal-dialog narrow" closedby="any" aria-labelledby="wait-title">
+    <div class="modal-header">
+      <h1 id="wait-title">当前手牌查叫复盘</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="modal-body" id="wait-body"></div>
+    <div class="modal-footer">
+      <form method="dialog">
+        <button type="submit" class="gold-btn" autofocus>继续打牌</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：单局结算 / 速练交卷 -->
+  <dialog id="round-end-dialog" class="modal-dialog" aria-labelledby="round-end-title">
+    <div class="modal-header">
+      <h1 id="round-end-title">本局结算</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="modal-body" id="round-end-body"></div>
+    <div class="modal-footer">
+      <form method="dialog">
+        <button type="submit" class="ghost-btn" value="stay">留桌复盘</button>
+        <button type="submit" class="primary-btn" value="review">进入复盘评测室</button>
+        <button type="submit" class="gold-btn" value="next" autofocus>再来一局</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：牌局种子与同牌山二刷 -->
+  <dialog id="seed-dialog" class="modal-dialog narrow" closedby="any" aria-labelledby="seed-dialog-title">
+    <div class="modal-header">
+      <h1 id="seed-dialog-title">牌局种子 · 同牌山二刷</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭">✕</button></form>
+    </div>
+    <div class="modal-body">
+      <p class="seed-dialog-desc">相同种子将生成完全一致的 108 张牌山与开局顺序，适合同局二刷对照或与牌友同牌切磋。</p>
+
+      <div class="seed-current-row">
+        <button type="button" class="ghost-btn" id="btn-copy-seed">复制当前种子</button>
+        <form method="dialog">
+          <button type="submit" class="icon-btn accent-btn" value="replay">二刷当前同牌山</button>
+        </form>
+      </div>
+
+      <form method="dialog" class="seed-apply-form">
+        <label for="seed-input">输入指定种子开局</label>
+        <div class="seed-input-row">
+          <input id="seed-input" class="seed-input" type="text" placeholder="例如 SC-7K4M9P" autocomplete="off" spellcheck="false" autofocus>
+          <button type="submit" class="gold-btn" value="apply">按此种子开局</button>
+        </div>
+      </form>
+    </div>
+    <div class="modal-footer">
+      <form method="dialog">
+        <button type="submit" class="ghost-btn" value="cancel">关闭</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：牌局评测与反事实复盘室 -->
+  <dialog id="review-dialog" class="modal-dialog review-dialog" closedby="closerequest" aria-labelledby="review-title">
+    <div class="modal-header review-modal-header">
+      <div>
+        <h1 id="review-title">牌局评测与反事实复盘室</h1>
+        <p class="review-subtitle" id="review-subtitle">每一手决策量化打分 · 逐巡轨迹回放 · 同牌山平行宇宙推演</p>
+      </div>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭复盘室">✕</button></form>
+    </div>
+    <div id="review-studio-root" class="review-studio-root"></div>
+  </dialog>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

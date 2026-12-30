@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>存储故障注入与恢复验证台（隔离合成数据）</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      background: #0b1412;
+      color: #f3f0e7;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 16px; color: #f5d68e; margin: 0 0 10px; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    button, a.btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid #e2c07a;
+      background: #143f2f;
+      color: #fff6dc;
+      font: inherit;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button.danger { background: #5b1820; border-color: #f87171; }
+    button.gold, a.gold { background: #d9a441; color: #1a1004; }
+    #status {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #112821;
+      border: 1px solid rgba(226, 192, 122, 0.3);
+      margin-bottom: 10px;
+    }
+    pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: 8px;
+      background: #060e0c;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      overflow-x: auto;
+      font-size: 11px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h1>本地隔离存储故障注入与恢复检验台（仅测试用途）</h1>
+  <div class="btn-row">
+    <button type="button" id="btn-inject-total-corrupt" class="danger">1. 注入全量损坏数据</button>
+    <button type="button" id="btn-inject-mixed" class="gold">2. 注入混合数据（损坏 + 有效记录）</button>
+    <a id="link-open-app" class="btn gold" href="/index.html">打开主应用 (/index.html)</a>
+    <button type="button" id="btn-refresh-report">刷新存储快照</button>
+    <button type="button" id="btn-restore-clean">清理并还原原始存储</button>
+  </div>
+  <div id="status">就绪：等待注入隔离合成测试数据。</div>
+  <pre id="storage-report"></pre>
+
+  <script type="module">
+    import { getCuratedScenarios } from '../js/mistake-bank.js';
+
+    const BACKUP_KEY = '__mahjong_test_harness_backup__';
+    const SENTINEL_KEY = 'mahjong-test-sentinel';
+    const TARGET_KEYS = [
+      'mahjong-paigan-stats-v1',
+      'mahjong-paigan-settings-v1',
+      'mahjong-paigan-style-profile-v1',
+      'mahjong-paigan-episodes-v1',
+      'mahjong-paigan-mistakes-v1',
+      SENTINEL_KEY,
+    ];
+
+    const statusEl = document.getElementById('status');
+    const reportEl = document.getElementById('storage-report');
+
+    function ensureBackupOnce() {
+      if (sessionStorage.getItem(BACKUP_KEY)) return;
+      const snap = {};
+      for (const k of TARGET_KEYS) {
+        snap[k] = localStorage.getItem(k);
+      }
+      sessionStorage.setItem(BACKUP_KEY, JSON.stringify(snap));
+    }
+
+    function renderReport(note = '') {
+      const summary = {};
+      for (const k of TARGET_KEYS) {
+        const raw = localStorage.getItem(k);
+        let parsed = null;
+        let parseOk = false;
+        if (raw !== null) {
+          try {
+            parsed = JSON.parse(raw);
+            parseOk = true;
+          } catch {
+            parseOk = false;
+          }
+        }
+        summary[k] = {
+          exists: raw !== null,
+          bytes: raw ? raw.length : 0,
+          parseOk,
+          preview:
+            k === 'mahjong-paigan-episodes-v1' && Array.isArray(parsed)
+              ? {
+                  count: parsed.length,
+                  ids: parsed.map((e) => (e && typeof e === 'object' ? `${e.id || 'no-id'}(${e.seedStr || 'no-seed'})` : String(e))),
+                }
+              : k === 'mahjong-paigan-mistakes-v1' && Array.isArray(parsed)
+                ? {
+                    count: parsed.length,
+                    items: parsed.map((m) =>
+                      m && typeof m === 'object'
+                        ? {
+                            id: m.id,
+                            hasSnap: Boolean(m.beforeSnapshot),
+                            attempts: m.attempts,
+                            mastered: m.mastered,
+                            lastScore: m.lastResult?.score ?? null,
+                          }
+                        : String(m),
+                    ),
+                  }
+                : parseOk
+                  ? parsed
+                  : raw,
+        };
+      }
+      if (note) statusEl.textContent = note;
+      reportEl.textContent = JSON.stringify(summary, null, 2);
+    }
+
+    document.getElementById('btn-inject-total-corrupt').addEventListener('click', () => {
+      ensureBackupOnce();
+      localStorage.setItem('mahjong-paigan-stats-v1', 'null');
+      localStorage.setItem('mahjong-paigan-settings-v1', '{broken-json');
+      localStorage.setItem(
+        'mahjong-paigan-style-profile-v1',
+        JSON.stringify({
+          mode: 'toString',
+          customWeights: { speed: null, bigHand: 'bad', safety: 999 },
+          habits: { sampleCount: 'bad', bigHandAffinity: null, safetyAffinity: -50 },
+        }),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-episodes-v1',
+        JSON.stringify([null, {}, { id: 'bad-ep', steps: 'bad' }]),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-mistakes-v1',
+        JSON.stringify([
+          null,
+          { id: 'm-corrupt', attempts: 1, originalEval: { score: 'bad' }, lastResult: {} },
+        ]),
+      );
+      localStorage.setItem(SENTINEL_KEY, 'INTACT-2026');
+      renderReport('已注入 Case A（全量损坏数据 + 哨兵键 INTACT-2026）');
+    });
+
+    document.getElementById('btn-inject-mixed').addEventListener('click', () => {
+      ensureBackupOnce();
+      const sc = getCuratedScenarios().find((s) => s.id === 'scn-qingyise-vs-speed');
+      const validEp = {
+        ...sc.episode,
+        id: 'ep-valid-keep',
+        seedStr: 'SC-KEEP01',
+        isCurated: false,
+        headline: '有效历史牌局 SC-KEEP01',
+        finalScores: [108, 96, 98, 98],
+        evalSummary: {
+          overallScore: 86,
+          overallGrade: 'A',
+          top1MatchRate: 80,
+          top2MatchRate: 90,
+          decisionCount: 1,
+          mistakeCount: 0,
+          dimensions: { opening: 90, voidChoice: 85, efficiency: 86, claimDiscipline: 88, safety: 82 },
+          keyTurningPoints: [],
+          strengths: ['保留的有效牌局'],
+          weaknesses: [],
+          verdict: '这是一局应当被完整保留的有效历史复盘。',
+        },
+      };
+
+      const validMistake = {
+        id: 'm-valid-keep',
+        episodeId: 'ep-valid-keep',
+        seedStr: 'SC-KEEP01',
+        stepIndex: 0,
+        turnNumber: 4,
+        type: 'DISCARD',
+        title: '有效错题保留：清一色 vs 快胡抉择',
+        createdAt: Date.now() - 60000,
+        beforeSnapshot: sc.episode.steps[0].beforeSnapshot,
+        actualActionLabel: '打 一万',
+        actualAction: { type: 'discard', code: 'wan-1' },
+        originalEval: {
+          score: 58,
+          grade: 'C',
+          summary: '原局错拆进张',
+          coachingTip: '请重新评估清一色与稳健快胡路线',
+          bestLabel: '打 八万',
+        },
+        styleModeUsed: 'adaptive',
+        attempts: 0,
+        correctStreak: 0,
+        mastered: false,
+        lastResult: null,
+      };
+
+      localStorage.setItem(
+        'mahjong-paigan-stats-v1',
+        JSON.stringify({
+          roundsStarted: 7,
+          wallAttempts: 'bad',
+          wallFirstTryHits: 3,
+          currentStreak: null,
+          bestStreak: 4,
+          fullWins: 2,
+          sortSamples: [null, { ms: 5200, tidiness: 92 }, { ms: 'bad', tidiness: 50 }],
+          evalScores: [85, 'NaN', 91],
+        }),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-settings-v1',
+        JSON.stringify({ countRule: 'min', dealerRule: 'invalid-enum' }),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-style-profile-v1',
+        JSON.stringify({
+          mode: 'constructor',
+          customWeights: { speed: null, bigHand: 88, safety: 72 },
+          habits: {
+            sampleCount: 6,
+            bigHandAffinity: null,
+            safetyAffinity: 77,
+            callAffinity: 64,
+            voidAggression: 50,
+            recentSignals: [{ at: 1, text: '有效习惯信号保留' }, null],
+          },
+        }),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-episodes-v1',
+        JSON.stringify([null, {}, { id: 'ghost-bad', steps: 'bad' }, validEp]),
+      );
+      localStorage.setItem(
+        'mahjong-paigan-mistakes-v1',
+        JSON.stringify([
+          null,
+          { id: 'm-corrupt', attempts: 1, originalEval: { score: 'bad' }, lastResult: {} },
+          validMistake,
+        ]),
+      );
+      localStorage.setItem(SENTINEL_KEY, 'INTACT-2026');
+      renderReport('已注入 Case B（损坏与有效记录混合 + 哨兵键 INTACT-2026）');
+    });
+
+    document.getElementById('btn-refresh-report').addEventListener('click', () => {
+      renderReport('已刷新当前 localStorage 状态');
+    });
+
+    document.getElementById('btn-restore-clean').addEventListener('click', () => {
+      const raw = sessionStorage.getItem(BACKUP_KEY);
+      if (raw) {
+        const snap = JSON.parse(raw);
+        for (const k of TARGET_KEYS) {
+          if (snap[k] === null || snap[k] === undefined) localStorage.removeItem(k);
+          else localStorage.setItem(k, snap[k]);
+        }
+        sessionStorage.removeItem(BACKUP_KEY);
+      } else {
+        for (const k of TARGET_KEYS) localStorage.removeItem(k);
+      }
+      renderReport('已清理并还原测试前的原始 localStorage');
+    });
+
+    renderReport('当前 localStorage 初始快照');
+  </script>
+</body>
+</html>
