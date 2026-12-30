@@ -84,6 +84,14 @@ class MahjongSound {
     });
   }
 
+  playAutoShuffle() {
+    // 模拟自动麻将机升降牌墙的连串清脆碰撞声
+    const delays = [0, 0.045, 0.09, 0.14, 0.195, 0.255];
+    delays.forEach((d, i) => {
+      this.clack(d, 1080 + (i % 4) * 145, 0.13, 0.042);
+    });
+  }
+
   playGrabWall(count = 4) {
     const n = Math.min(count, 4);
     for (let i = 0; i < n; i++) {

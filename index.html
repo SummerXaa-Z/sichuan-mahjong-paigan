@@ -2,10 +2,13 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1412">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>牌感 · 四川血战麻将实战训练场</title>
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./review.css">
+  <link rel="stylesheet" href="./mobile.css">
 </head>
 <body>
   <div id="live-polite" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
@@ -21,6 +24,10 @@
     </div>
 
     <div class="mode-controls" role="group" aria-label="训练模式与辅助等级">
+      <div class="segmented table-mode-seg" data-table-mode-group role="group" aria-label="桌务模式">
+        <button type="button" class="seg-btn" data-table-mode="auto" aria-pressed="false">自动桌</button>
+        <button type="button" class="seg-btn is-active" data-table-mode="manual" aria-pressed="true">手抓练牌感</button>
+      </div>
       <div class="segmented" role="group" aria-label="玩法模式">
         <button type="button" class="seg-btn is-active" data-game-mode="full" aria-pressed="true">完整血战局</button>
         <button type="button" class="seg-btn" data-game-mode="drill" aria-pressed="false">开局速练</button>
@@ -60,6 +67,7 @@
       <button type="button" class="icon-btn" id="btn-mistake-drill">错题与残局<span id="mistake-badge" class="btn-badge" hidden>0</span></button>
       <button type="button" class="icon-btn" id="btn-mute" aria-pressed="false" aria-label="切换音效">音效开</button>
       <button type="button" class="primary-btn compact" id="btn-new-round">新一局</button>
+      <button type="button" class="icon-btn mobile-menu-trigger" id="btn-mobile-menu" command="show-modal" commandfor="mobile-menu-dialog" aria-label="打开更多菜单与复盘工具">菜单<span id="mobile-menu-badge" class="btn-badge" hidden>0</span></button>
     </nav>
   </header>
 
@@ -203,10 +211,14 @@
       <div class="action-bar" id="action-bar" aria-label="当前可执行动作"></div>
 
       <div class="dock-tools">
+        <button type="button" class="ghost-btn" id="btn-sort-hand" hidden>一键理牌</button>
+        <button type="button" class="ghost-btn" id="btn-fast-forward" hidden>快进观战</button>
         <button type="button" class="ghost-btn" id="btn-check-wait" disabled>查叫复盘</button>
         <button type="button" class="ghost-btn" id="btn-coach-demo" hidden>演示数法</button>
       </div>
     </div>
+
+    <div id="touch-tile-bar" class="touch-tile-bar" hidden aria-label="触控快捷出牌与理牌条"></div>
 
     <div class="hand-tray">
       <div class="player-melds" id="melds-0" aria-label="我的碰杠副露"></div>
@@ -260,6 +272,13 @@
           <select id="setting-dealer-rule">
             <option value="self">始终我坐庄（方便专练南座视角）</option>
             <option value="rotate">四家随机/轮庄（全视角真练方位感）</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="setting-auto-sort">自动麻将桌理牌方式</label>
+          <select id="setting-auto-sort">
+            <option value="auto">自动按花色理牌（缺门自动归右）</option>
+            <option value="manual">保持抓牌乱序（仅自动桌务，手理牌）</option>
           </select>
         </div>
 
@@ -380,6 +399,87 @@
       <form method="dialog">
         <button type="submit" class="ghost-btn" value="cancel">关闭</button>
       </form>
+    </div>
+  </dialog>
+
+  <!-- 原生 Dialog：移动端菜单抽屉（桌务设置与训练工具） -->
+  <dialog id="mobile-menu-dialog" class="modal-dialog mobile-menu-dialog" closedby="any" aria-labelledby="mobile-menu-title">
+    <div class="modal-header mobile-menu-header">
+      <h1 id="mobile-menu-title">牌桌设置与训练工具</h1>
+      <form method="dialog"><button type="submit" class="close-btn" aria-label="关闭菜单" autofocus>✕</button></form>
+    </div>
+    <div class="modal-body mobile-menu-body">
+      <section class="mobile-menu-section" aria-label="模式切换">
+        <div class="mobile-section-row">
+          <span class="mobile-section-label">桌务模式</span>
+          <div class="segmented mobile-seg" data-table-mode-group role="group" aria-label="桌务模式">
+            <button type="button" class="seg-btn" data-table-mode="auto" aria-pressed="false">自动麻将桌</button>
+            <button type="button" class="seg-btn is-active" data-table-mode="manual" aria-pressed="true">手抓练牌感</button>
+          </div>
+        </div>
+
+        <div class="mobile-section-row">
+          <span class="mobile-section-label">玩法模式</span>
+          <div class="segmented mobile-seg" role="group" aria-label="玩法模式">
+            <button type="button" class="seg-btn is-active" data-game-mode="full" aria-pressed="true">完整血战局</button>
+            <button type="button" class="seg-btn" data-game-mode="drill" aria-pressed="false">开局速练</button>
+          </div>
+        </div>
+
+        <div class="mobile-section-row">
+          <span class="mobile-section-label">辅助强度</span>
+          <div class="segmented mobile-seg" role="group" aria-label="辅助强度">
+            <button type="button" class="seg-btn is-active" data-coach-mode="coach" aria-pressed="true">教练模式</button>
+            <button type="button" class="seg-btn" data-coach-mode="strict" aria-pressed="false">严苛实战</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="mobile-menu-section" aria-label="牌风与快捷开关">
+        <label class="mobile-field" for="mobile-style-select">
+          <span class="mobile-section-label">个人牌风与评测目标</span>
+          <select id="mobile-style-select" class="mobile-select" aria-label="移动端牌风选择">
+            <option value="adaptive" selected>顺我习惯（自适应）</option>
+            <option value="fast_safe">稳健小胡流</option>
+            <option value="big_hand">极致大牌流</option>
+            <option value="balanced">均衡实效流</option>
+            <option value="custom">自定义权重</option>
+          </select>
+        </label>
+
+        <div class="mobile-toggle-row">
+          <button type="button" class="icon-btn mobile-toggle-btn" id="btn-mobile-autosort">自动理牌：开</button>
+          <button type="button" class="icon-btn mobile-toggle-btn" id="btn-mobile-mute">音效：开</button>
+        </div>
+      </section>
+
+      <section class="mobile-menu-section" aria-label="复盘与实用工具">
+        <div class="mobile-action-grid">
+          <button type="button" class="icon-btn accent-btn mobile-action-btn is-span-2" data-mobile-proxy="btn-review-studio">
+            <span class="mobile-action-title">复盘评测室</span>
+            <span class="mobile-action-sub">逐手打分 · 轨迹回放 · 反事实推演</span>
+          </button>
+          <button type="button" class="icon-btn mobile-action-btn" data-mobile-proxy="btn-mistake-drill">
+            <span class="mobile-action-head">
+              <span class="mobile-action-title">错题与精选残局</span>
+              <span id="mobile-mistake-count" class="btn-badge" hidden>0</span>
+            </span>
+            <span class="mobile-action-sub">盲做特训与弱项巩固</span>
+          </button>
+          <button type="button" class="icon-btn mobile-action-btn" data-mobile-proxy="btn-seed-replay">
+            <span class="mobile-action-title">牌局种子 / 二刷</span>
+            <strong id="mobile-seed-label" class="seed-code mobile-seed-code">----</strong>
+          </button>
+          <button type="button" class="icon-btn mobile-action-btn" data-mobile-proxy="btn-stats">
+            <span class="mobile-action-title">牌感成绩单</span>
+            <span class="mobile-action-sub">方位 · 数墩 · 理牌体检</span>
+          </button>
+          <button type="button" class="icon-btn mobile-action-btn" data-mobile-proxy="btn-rules">
+            <span class="mobile-action-title">口诀与详细设置</span>
+            <span class="mobile-action-sub">番型口径与三轴权重滑块</span>
+          </button>
+        </div>
+      </section>
     </div>
   </dialog>
 

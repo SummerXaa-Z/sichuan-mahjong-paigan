@@ -70,6 +70,14 @@ import {
   buildForkState,
 } from './replay.js';
 import { captureMistakesFromEpisode, loadMistakes, countUnmasteredMistakes } from './mistake-bank.js';
+import {
+  detectMobileViewport,
+  normalizeTablePrefs,
+  sortHandSichuan,
+  moveTileByDelta,
+  computeAutoTableDelays,
+  describeAutoOpening,
+} from './auto-table.js';
 import { ReviewStudioUI } from './review-ui.js';
 import { sound } from './sound.js';
 import { HandReorderController } from './hand-dnd.js';
@@ -78,24 +86,39 @@ const STATS_KEY = 'mahjong-paigan-stats-v1';
 const SETTINGS_KEY = 'mahjong-paigan-settings-v1';
 
 function loadSettings() {
+  const isMobile = detectMobileViewport();
+  const tableDefaults = normalizeTablePrefs(null, isMobile);
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        countRule: parsed.countRule === 'min' ? 'min' : 'sum',
-        dealerRule: parsed.dealerRule === 'rotate' ? 'rotate' : 'self',
-      };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const prefs = normalizeTablePrefs(parsed, isMobile);
+        return {
+          countRule: parsed.countRule === 'min' ? 'min' : 'sum',
+          dealerRule: parsed.dealerRule === 'rotate' ? 'rotate' : 'self',
+          tableMode: prefs.tableMode,
+          autoSort: prefs.autoSort,
+          fastForwardAfterHu: prefs.fastForwardAfterHu,
+        };
+      }
     }
   } catch {
     // ignore
   }
-  return { countRule: 'sum', dealerRule: 'self' };
+  return {
+    countRule: 'sum',
+    dealerRule: 'self',
+    ...tableDefaults,
+  };
 }
 
-function saveSettings(countRule, dealerRule) {
+function saveSettings(countRule, dealerRule, tableMode = state.tableMode, autoSort = state.autoSort, fastForwardAfterHu = state.fastForwardAfterHu) {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ countRule, dealerRule }));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ countRule, dealerRule, tableMode, autoSort, fastForwardAfterHu }),
+    );
   } catch {
     // ignore
   }
@@ -229,6 +252,11 @@ const state = {
   coachMode: 'coach', // 'coach' | 'strict'
   countRule: savedSettings.countRule, // 'sum' | 'min'
   dealerRule: savedSettings.dealerRule, // 'self' | 'rotate'
+  tableMode: savedSettings.tableMode, // 'auto' | 'manual'
+  autoSort: savedSettings.autoSort, // boolean（自动桌下是否自动按花色理牌）
+  fastForwardAfterHu: savedSettings.fastForwardAfterHu,
+  fastForwardActive: false,
+  selectedTileId: null,
   styleState: loadStyleState(),
 
   seedStr: '',
@@ -305,6 +333,18 @@ const dom = {
   btnReviewStudio: document.getElementById('btn-review-studio'),
   btnMistakeDrill: document.getElementById('btn-mistake-drill'),
   mistakeBadge: document.getElementById('mistake-badge'),
+  btnMobileMenu: document.getElementById('btn-mobile-menu'),
+  mobileMenuBadge: document.getElementById('mobile-menu-badge'),
+  mobileMenuDialog: document.getElementById('mobile-menu-dialog'),
+  mobileStyleSelect: document.getElementById('mobile-style-select'),
+  btnMobileAutoSort: document.getElementById('btn-mobile-autosort'),
+  btnMobileMute: document.getElementById('btn-mobile-mute'),
+  mobileMistakeCount: document.getElementById('mobile-mistake-count'),
+  mobileSeedLabel: document.getElementById('mobile-seed-label'),
+  touchTileBar: document.getElementById('touch-tile-bar'),
+  btnSortHand: document.getElementById('btn-sort-hand'),
+  btnFastForward: document.getElementById('btn-fast-forward'),
+  settingAutoSort: document.getElementById('setting-auto-sort'),
   die1: document.getElementById('die-1'),
   die2: document.getElementById('die-2'),
   diceSummary: document.getElementById('dice-summary'),
@@ -482,11 +522,152 @@ function updateLiveEvalUI() {
   );
 }
 
+function getTimingDelays() {
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
+  return computeAutoTableDelays({
+    reducedMotion,
+    fastForward: state.fastForwardActive,
+  });
+}
+
+function applyAutoSortIfEnabled({ keepDrawn = false } = {}) {
+  if (state.tableMode !== 'auto' || !state.autoSort) return;
+  if (state.hands[0].length <= 1) return;
+  state.hands[0] = sortHandSichuan(state.hands[0], state.voidSuits[0], {
+    keepDrawnTileId: keepDrawn ? state.drawnTileId : null,
+  });
+}
+
+function syncTableModeUI() {
+  document.body.dataset.tableMode = state.tableMode;
+  for (const b of document.querySelectorAll('[data-table-mode]')) {
+    const active = b.dataset.tableMode === state.tableMode;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-pressed', String(active));
+  }
+  if (dom.settingAutoSort) {
+    dom.settingAutoSort.value = state.autoSort ? 'auto' : 'manual';
+  }
+  if (dom.btnMobileAutoSort) {
+    dom.btnMobileAutoSort.textContent = `自动理牌：${state.autoSort ? '开' : '关'}`;
+    dom.btnMobileAutoSort.setAttribute('aria-pressed', String(state.autoSort));
+  }
+  if (dom.btnSortHand) {
+    dom.btnSortHand.hidden = !(state.tableMode === 'auto' && state.hands[0].length > 1);
+  }
+}
+
+function renderTouchTileBar() {
+  if (!dom.touchTileBar) return;
+  const tile = state.selectedTileId ? state.hands[0].find((t) => t.id === state.selectedTileId) : null;
+  const isPlayerTurnDiscard = state.phase === 'PLAY_DISCARD' && state.turnSeat === 0;
+  const playerHasHu = state.huRecords.some((r) => r.seat === 0) && state.phase !== 'ROUND_END';
+
+  if (dom.btnFastForward) {
+    dom.btnFastForward.hidden = !playerHasHu;
+    dom.btnFastForward.textContent = state.fastForwardActive ? '快进中 ⚡' : '快进观战';
+  }
+  if (dom.btnSortHand) {
+    dom.btnSortHand.hidden = !(state.tableMode === 'auto' && state.hands[0].length > 1);
+  }
+
+  if (playerHasHu) {
+    dom.touchTileBar.hidden = false;
+    dom.touchTileBar.innerHTML = `
+      <span class="touch-tile-info">你已胡牌！其余三家继续血战到底</span>
+      <button type="button" class="gold-btn touch-sort-btn" data-touch-act="toggle-ff">${state.fastForwardActive ? '恢复常速观看' : '⚡ 快进观战完局'}</button>
+    `;
+    dom.touchTileBar.querySelector('[data-touch-act="toggle-ff"]')?.addEventListener('click', () => {
+      state.fastForwardActive = !state.fastForwardActive;
+      renderTouchTileBar();
+    });
+    return;
+  }
+
+  if (!tile) {
+    dom.touchTileBar.hidden = true;
+    dom.touchTileBar.innerHTML = '';
+    return;
+  }
+
+  const voidSuit = state.voidSuits[0];
+  const mustPlayVoid = isPlayerTurnDiscard && voidSuit && state.hands[0].some((t) => t.suit === voidSuit);
+  const blockedByVoid = mustPlayVoid && tile.suit !== voidSuit;
+  const label = tileShortLabel(tile);
+  const idx = state.hands[0].findIndex((t) => t.id === tile.id);
+  const canShift = state.hands[0].length > 1 && !(state.tableMode === 'auto' && state.autoSort);
+
+  const parts = [`<span class="touch-tile-info">已选：<strong>${label}</strong></span>`];
+  if (isPlayerTurnDiscard) {
+    parts.push(
+      `<button type="button" class="claim-btn touch-discard-btn" data-touch-act="discard" ${blockedByVoid ? 'disabled title="手上还有缺门牌，必须先打缺门"' : ''}>${blockedByVoid ? `须先打缺${SUIT_META[voidSuit].name}` : `打出 ${label}`}</button>`,
+    );
+  }
+  if (canShift) {
+    parts.push(
+      `<button type="button" class="ghost-btn touch-sort-btn" data-touch-act="shift-left" ${idx <= 0 ? 'disabled' : ''}>◀ 左移</button>`,
+      `<button type="button" class="ghost-btn touch-sort-btn" data-touch-act="shift-right" ${idx >= state.hands[0].length - 1 ? 'disabled' : ''}>右移 ▶</button>`,
+    );
+  } else if (state.tableMode === 'auto' && state.hands[0].length > 1) {
+    parts.push(`<button type="button" class="ghost-btn touch-sort-btn" data-touch-act="sort-now">理牌</button>`);
+  }
+
+  dom.touchTileBar.hidden = false;
+  dom.touchTileBar.innerHTML = parts.join('');
+
+  dom.touchTileBar.querySelector('[data-touch-act="discard"]')?.addEventListener('click', () => {
+    handlePlayerDiscard(tile.id);
+  });
+  dom.touchTileBar.querySelector('[data-touch-act="shift-left"]')?.addEventListener('click', () => {
+    shiftSelectedTile(-1);
+  });
+  dom.touchTileBar.querySelector('[data-touch-act="shift-right"]')?.addEventListener('click', () => {
+    shiftSelectedTile(1);
+  });
+  dom.touchTileBar.querySelector('[data-touch-act="sort-now"]')?.addEventListener('click', () => {
+    handleManualAutoSortClick();
+  });
+}
+
+function shiftSelectedTile(delta) {
+  if (!state.selectedTileId) return;
+  const res = moveTileByDelta(state.hands[0], state.selectedTileId, delta);
+  if (!res.moved) return;
+  const keepId = state.selectedTileId;
+  state.hands[0] = res.tiles;
+  if (state.drawnTileId && state.hands[0][state.hands[0].length - 1]?.id !== state.drawnTileId) {
+    state.drawnTileId = null;
+  }
+  state.roundMetrics.reorderActions++;
+  sound.playReorderSnap();
+  renderPlayerHand();
+  handController.setSelected(keepId);
+}
+
+function handleManualAutoSortClick() {
+  if (state.hands[0].length <= 1) return;
+  state.hands[0] = sortHandSichuan(state.hands[0], state.voidSuits[0], { keepDrawnTileId: null });
+  state.drawnTileId = null;
+  sound.playReorderSnap();
+  renderPlayerHand();
+  showToast('已按花色理顺（缺门归右）', 'info', 1400);
+}
+
 function updateMistakeBadge() {
-  if (!dom.mistakeBadge) return;
   const unmastered = countUnmasteredMistakes(loadMistakes());
-  dom.mistakeBadge.textContent = String(unmastered);
-  dom.mistakeBadge.hidden = unmastered === 0;
+  const text = String(unmastered);
+  if (dom.mistakeBadge) {
+    dom.mistakeBadge.textContent = text;
+    dom.mistakeBadge.hidden = unmastered === 0;
+  }
+  if (dom.mobileMenuBadge) {
+    dom.mobileMenuBadge.textContent = text;
+    dom.mobileMenuBadge.hidden = unmastered === 0;
+  }
+  if (dom.mobileMistakeCount) {
+    dom.mobileMistakeCount.textContent = text;
+    dom.mobileMistakeCount.hidden = unmastered === 0;
+  }
 }
 
 function updateForkBanner() {
@@ -527,6 +708,9 @@ function syncStyleControlsUI() {
   if (dom.styleModeSelect) {
     dom.styleModeSelect.value = state.styleState.mode;
   }
+  if (dom.mobileStyleSelect) {
+    dom.mobileStyleSelect.value = state.styleState.mode;
+  }
   const w = state.styleState.mode === 'custom' ? state.styleState.customWeights : profile.weights;
   const pairs = [
     [dom.sliderSpeed, dom.valSpeed, w.speed],
@@ -564,8 +748,10 @@ const handController = new HandReorderController({
     updateTidinessDisplay();
   },
   onSelectChange: (tileId) => {
+    state.selectedTileId = tileId;
     const tile = state.hands[0].find((t) => t.id === tileId);
     applyTileResonance(tile ? tile.code : null);
+    renderTouchTileBar();
   },
   announce: (msg) => announce(msg),
   onPickSound: () => sound.playTileLift(),
@@ -591,6 +777,7 @@ function updateHud() {
   const rem = state.wallState ? getRemainingWallCount(state.wallState) : 108;
   dom.hudRemaining.textContent = String(rem);
   if (dom.hudSeed) dom.hudSeed.textContent = state.seedStr || '----';
+  if (dom.mobileSeedLabel) dom.mobileSeedLabel.textContent = state.seedStr || '----';
 }
 
 function updateSeatBadges() {
@@ -790,8 +977,10 @@ function renderPlayerHand() {
     .join('');
 
   handController.clearSelection();
+  state.selectedTileId = null;
   applyTileResonance(null);
   updateTidinessDisplay();
+  renderTouchTileBar();
 }
 
 function updateTidinessDisplay() {
@@ -874,10 +1063,16 @@ function renderPhaseUI() {
 
   if (state.phase === 'READY') {
     const profile = getActiveStyleProfile();
-    dom.diceSummary.textContent = `${SEATS[state.dealerSeat].short}坐庄 · 待掷骰`;
-    dom.phaseTitle.textContent = state.gameMode === 'drill' ? '开局牌感速练' : `四川血战到底 · ${profile.shortName}`;
-    dom.phaseDesc.textContent = '掷两颗骰子后，需你亲自判开门方位、数墩切口、手抓牌墙并手动理牌；全程按你的牌风逐手评测。';
-    dom.phaseActions.innerHTML = `<button type="button" class="gold-btn" id="btn-roll-dice">掷两颗骰子 (R)</button>`;
+    dom.diceSummary.textContent = `${SEATS[state.dealerSeat].short}坐庄 · 待开局`;
+    if (state.tableMode === 'auto') {
+      dom.phaseTitle.textContent = state.gameMode === 'drill' ? '自动桌 · 速练模式' : `自动麻将桌 · ${profile.shortName}`;
+      dom.phaseDesc.textContent = '自动处理洗牌、掷骰开门、数墩发牌与轮次摸牌，你只需专注定缺、碰杠胡与出牌决策。';
+      dom.phaseActions.innerHTML = `<button type="button" class="gold-btn" id="btn-roll-dice">自动洗牌开局 (R)</button>`;
+    } else {
+      dom.phaseTitle.textContent = state.gameMode === 'drill' ? '开局牌感速练' : `四川血战到底 · ${profile.shortName}`;
+      dom.phaseDesc.textContent = '掷两颗骰子后，需你亲自判开门方位、数墩切口、手抓牌墙并手动理牌；全程按你的牌风逐手评测。';
+      dom.phaseActions.innerHTML = `<button type="button" class="gold-btn" id="btn-roll-dice">掷两颗骰子 (R)</button>`;
+    }
     document.getElementById('btn-roll-dice').addEventListener('click', handleRollDice);
     return;
   }
@@ -919,6 +1114,11 @@ function renderPhaseUI() {
   if (state.phase === 'DEALING') {
     const step = state.dealSchedule[state.dealIndex];
     if (!step) return;
+    if (state.tableMode === 'auto') {
+      dom.phaseTitle.textContent = `自动发牌中…（第 ${step.round}/4 轮）`;
+      dom.phaseDesc.textContent = '自动麻将桌正在按 4-4-4-1 + 庄家跳牌发牌，发完即选定缺。';
+      return;
+    }
     if (step.seat === 0) {
       dom.phaseTitle.textContent = step.isJump
         ? '第 4 轮：庄家跳牌！请点击亮起「抓」字牌墩抓 2 张 (D)'
@@ -932,11 +1132,15 @@ function renderPhaseUI() {
   }
 
   if (state.phase === 'SORT_AND_VOID') {
-    dom.phaseTitle.textContent = '第三步：手动理牌 + 选定缺门';
+    dom.phaseTitle.textContent = state.tableMode === 'auto' ? '请选定缺一门' : '第三步：手动理牌 + 选定缺门';
     dom.phaseDesc.textContent =
-      state.gameMode === 'drill'
-        ? '电脑绝不替你排序！先亲手把牌拖顺，再选出最适合打缺的一门完成本轮牌感与定缺评测。'
-        : '起手牌保持原始抓牌乱序！先亲手拖牌理顺，再选定缺一门（快捷键 1/2/3）进入血战实战。';
+      state.tableMode === 'auto'
+        ? state.autoSort
+          ? '手牌已自动分花色理顺！点选本局要打缺的一门花色立即开打。'
+          : '发牌完成！可先点选移牌或直接选定缺门开打。'
+        : state.gameMode === 'drill'
+          ? '电脑绝不替你排序！先亲手把牌拖顺，再选出最适合打缺的一门完成本轮牌感与定缺评测。'
+          : '起手牌保持原始抓牌乱序！先亲手拖牌理顺，再选定缺一门（快捷键 1/2/3）进入血战实战。';
 
     const suitCounts = {
       wan: state.hands[0].filter((t) => t.suit === 'wan').length,
@@ -957,6 +1161,11 @@ function renderPhaseUI() {
 
   if (state.phase === 'PLAY_DRAW') {
     if (state.turnSeat === 0) {
+      if (state.tableMode === 'auto') {
+        dom.phaseTitle.textContent = state.pendingKongDraw ? '自动麻将桌：岭上补牌中…' : '自动麻将桌：为你摸牌中…';
+        dom.phaseDesc.textContent = '新摸牌将送至最右侧「进张」位。';
+        return;
+      }
       dom.phaseTitle.textContent = state.pendingKongDraw
         ? '杠后岭上补牌！请点牌墙尾端洋红色牌墩 (D)'
         : '轮到你摸牌！请点牌墙前沿金色牌墩 (D)';
@@ -965,7 +1174,7 @@ function renderPhaseUI() {
         : '请亲自点击牌墙前沿亮起的牌墩摸 1 张（新牌落在最右侧“进张”位，不自动排入）。';
     } else {
       dom.phaseTitle.textContent = `轮到 ${SEATS[state.turnSeat].label} 摸牌思考…`;
-      dom.phaseDesc.textContent = '你可以随时拖动整理手牌，盯紧各家牌河算牌。';
+      dom.phaseDesc.textContent = '你可以随时观察牌河，准备下一轮决策。';
     }
     return;
   }
@@ -976,9 +1185,12 @@ function renderPhaseUI() {
       const voidSuit = state.voidSuits[0];
       const hasVoid = voidSuit && hand.some((t) => t.suit === voidSuit);
       dom.phaseTitle.textContent = hasVoid
-        ? `轮到你出牌（手上还有缺门「${SUIT_META[voidSuit].name}」，须先打缺门）`
-        : '轮到你出牌：可先手动插牌，再双击或向上拖出一张';
-      dom.phaseDesc.textContent = '新摸进来的牌停在最右侧进张位；按住拖动可插入手牌任意位置，向上拖出或双击即可打出。';
+        ? `轮到你出牌（须先打缺门「${SUIT_META[voidSuit].name}」）`
+        : '轮到你出牌：点选抬起再点「打出」或双击出牌';
+      dom.phaseDesc.textContent =
+        state.tableMode === 'auto'
+          ? '新进张已标金框；轻点选中再点「打出」按钮（或再次轻点同一张）即可出牌。'
+          : '新摸进来的牌停在最右侧进张位；按住拖动可插入手牌任意位置，向上拖出或双击即可打出。';
 
       const actions = [];
       const selfAvail = getAvailableSelfActions();
@@ -1069,6 +1281,7 @@ function getAvailableSelfActions() {
 }
 
 function renderAll(demoHighlights = null) {
+  syncTableModeUI();
   updateHud();
   updateSeatBadges();
   renderWalls(demoHighlights);
@@ -1076,6 +1289,7 @@ function renderAll(demoHighlights = null) {
   renderPhaseUI();
   updateLiveEvalUI();
   updateForkBanner();
+  renderTouchTileBar();
 }
 
 // ---------- 评测上下文构造 & 轨迹写入 ----------
@@ -1157,6 +1371,8 @@ function startNewRound(customSeedStr = '') {
   state.turnSeat = state.dealerSeat;
   state.turnCount = 0;
   state.drawnTileId = null;
+  state.selectedTileId = null;
+  state.fastForwardActive = false;
   state.pendingKongDraw = false;
   state.lastActionWasKong = false;
   state.lastDiscard = null;
@@ -1195,6 +1411,9 @@ function startNewRound(customSeedStr = '') {
 
 function handleRollDice() {
   if (state.phase !== 'READY') return;
+  if (state.tableMode === 'auto') {
+    sound.playAutoShuffle();
+  }
   sound.playDiceRoll();
 
   const beforeSnap = createBoardSnapshot(state);
@@ -1230,8 +1449,48 @@ function handleRollDice() {
     afterSnapshot: createBoardSnapshot(state),
   });
 
+  if (state.tableMode === 'auto') {
+    runAutoOpeningSequence();
+    return;
+  }
+
   renderAll();
   announce(`庄家掷出 ${d1} 和 ${d2}，共 ${d1 + d2} 点，请选择开门牌墙`);
+}
+
+function runAutoOpeningSequence() {
+  const delays = getTimingDelays();
+  const autoText = describeAutoOpening(state.dealerSeat, state.opening, state.breakPoint);
+  dom.diceSummary.textContent = autoText.compact;
+  dom.phaseTitle.textContent = autoText.headline;
+  dom.phaseDesc.textContent = autoText.detail;
+  dom.phaseActions.innerHTML = '';
+  renderWalls();
+  announce(`${autoText.headline}，${autoText.detail}`);
+
+  // 高亮开门墙与切口后自动进入快速发牌
+  schedule(() => {
+    if (state.phase !== 'PICK_WALL') return;
+    state.phase = 'PICK_STACK';
+    const skipOrder = new Map(state.breakPoint.skippedIndices.map((g, i) => [g, i + 1]));
+    renderWalls({
+      skipped: new Set(state.breakPoint.skippedIndices),
+      skipOrder,
+      start: state.breakPoint.startGlobalIndex,
+    });
+    sound.playCorrect();
+
+    schedule(() => {
+      if (state.phase !== 'PICK_STACK') return;
+      state.wallState = createWallState(state.wallStacks, state.breakPoint.startGlobalIndex);
+      state.dealSchedule = createDealingSchedule(state.dealerSeat);
+      state.dealIndex = 0;
+      state.phase = 'DEALING';
+      startSortTimer();
+      renderAll();
+      advanceDealingLoop();
+    }, delays.stackCutMs);
+  }, delays.diceShowMs);
 }
 
 function handleSelectWall(wallSeat) {
@@ -1396,6 +1655,7 @@ function runCoachStackDemo() {
 function advanceDealingLoop() {
   if (state.phase !== 'DEALING') return;
   if (state.dealIndex >= state.dealSchedule.length) {
+    applyAutoSortIfEnabled({ keepDrawn: false });
     state.phase = 'SORT_AND_VOID';
     recordTrajectoryStep({
       type: 'DEAL_COMPLETE',
@@ -1404,28 +1664,40 @@ function advanceDealingLoop() {
       detail: `庄家 ${SEATS[state.dealerSeat].short} 14 张，三闲各 13 张，牌墙余 55 张`,
       afterSnapshot: createBoardSnapshot(state),
     });
-    showToast('起手抓牌完成！亲手把乱序手牌理顺，再选定缺花色', 'info', 2600);
+    showToast(
+      state.tableMode === 'auto'
+        ? '自动发牌完毕！请选择本局定缺花色开打'
+        : '起手抓牌完成！亲手把乱序手牌理顺，再选定缺花色',
+      'info',
+      2400,
+    );
+    renderPlayerHand();
     renderAll();
     return;
   }
 
   const step = state.dealSchedule[state.dealIndex];
-  if (step.seat === 0) {
+  if (step.seat === 0 && state.tableMode !== 'auto') {
     renderAll();
     return;
   }
 
+  const delayMs = state.tableMode === 'auto' ? getTimingDelays().dealStepMs : 240;
   schedule(() => {
     if (state.phase !== 'DEALING') return;
     const drawn = step.isJump
       ? drawDealerJump(state.wallState)
       : drawFromHead(state.wallState, step.count);
     state.hands[step.seat].push(...drawn);
+    if (step.seat === 0) {
+      applyAutoSortIfEnabled({ keepDrawn: false });
+      renderPlayerHand();
+    }
     sound.playGrabWall(Math.min(2, drawn.length));
     state.dealIndex++;
     renderAll();
     advanceDealingLoop();
-  }, 240);
+  }, delayMs);
 }
 
 function handleWallStackClick(globalIndex) {
@@ -1535,6 +1807,7 @@ function handlePlayerPickVoid(suit) {
   for (let seat = 1; seat <= 3; seat++) {
     state.voidSuits[seat] = chooseAiVoidSuit(state.hands[seat]);
   }
+  applyAutoSortIfEnabled({ keepDrawn: false });
 
   const tidiness = sortEval.tidiness || evaluateHandTidiness(state.hands[0], suit);
   state.roundMetrics.finalTidiness = tidiness.score;
@@ -1659,6 +1932,8 @@ function handlePlayerDiscard(tileId) {
 
   const [discarded] = state.hands[0].splice(idx, 1);
   state.drawnTileId = null;
+  state.selectedTileId = null;
+  applyAutoSortIfEnabled({ keepDrawn: false });
   state.rivers[0].push(discarded);
   state.lastDiscard = { seat: 0, tile: discarded, wasAfterKong: state.lastActionWasKong };
   state.lastActionWasKong = false;
@@ -1728,7 +2003,13 @@ function handleSelfAction(action, code) {
     }
     sound.playClaim('kong');
     showTableCallout('暗杠下雨！', 'kong');
-    showToast(`暗杠【${tileShortLabel(code)}】下雨！请点牌墙尾端补 1 张岭上牌`, 'success', 2600);
+    showToast(
+      state.tableMode === 'auto'
+        ? `暗杠【${tileShortLabel(code)}】下雨！自动补岭上牌`
+        : `暗杠【${tileShortLabel(code)}】下雨！请点牌墙尾端补 1 张岭上牌`,
+      'success',
+      2400,
+    );
     state.drawnTileId = null;
     state.pendingKongDraw = true;
     state.phase = 'PLAY_DRAW';
@@ -1746,6 +2027,9 @@ function handleSelfAction(action, code) {
 
     renderPlayerHand();
     renderAll();
+    if (state.tableMode === 'auto') {
+      schedule(() => triggerPlayerWallDraw(null), getTimingDelays().playerAutoDrawMs);
+    }
     return;
   }
 
@@ -1764,7 +2048,13 @@ function handleSelfAction(action, code) {
     }
     sound.playClaim('kong');
     showTableCallout('补杠刮风！', 'kong');
-    showToast(`补杠【${tileShortLabel(code)}】刮风！请点牌墙尾端补 1 张岭上牌`, 'success', 2600);
+    showToast(
+      state.tableMode === 'auto'
+        ? `补杠【${tileShortLabel(code)}】刮风！自动补岭上牌`
+        : `补杠【${tileShortLabel(code)}】刮风！请点牌墙尾端补 1 张岭上牌`,
+      'success',
+      2400,
+    );
     state.drawnTileId = null;
     state.pendingKongDraw = true;
     state.phase = 'PLAY_DRAW';
@@ -1782,6 +2072,9 @@ function handleSelfAction(action, code) {
 
     renderPlayerHand();
     renderAll();
+    if (state.tableMode === 'auto') {
+      schedule(() => triggerPlayerWallDraw(null), getTimingDelays().playerAutoDrawMs);
+    }
   }
 }
 
@@ -1961,7 +2254,13 @@ function handlePlayerClaim(claimType) {
     state.scores[0] += 2;
     sound.playClaim('kong');
     showTableCallout('明杠刮风！', 'kong');
-    showToast(`明杠【${tileShortLabel(tile)}】！请点牌墙尾端洋红色牌墩补 1 张`, 'success', 2400);
+    showToast(
+      state.tableMode === 'auto'
+        ? `明杠【${tileShortLabel(tile)}】！自动补岭上牌`
+        : `明杠【${tileShortLabel(tile)}】！请点牌墙尾端洋红色牌墩补 1 张`,
+      'success',
+      2400,
+    );
     state.turnSeat = 0;
     state.pendingKongDraw = true;
     state.phase = 'PLAY_DRAW';
@@ -1979,6 +2278,9 @@ function handlePlayerClaim(claimType) {
 
     renderPlayerHand();
     renderAll();
+    if (state.tableMode === 'auto') {
+      schedule(() => triggerPlayerWallDraw(null), getTimingDelays().playerAutoDrawMs);
+    }
   }
 }
 
@@ -2079,6 +2381,9 @@ function recordHu(winnerSeat, fromSeat, tile, winRes, customStep = null) {
   if (winnerSeat === 0) {
     state.stats.fullWins++;
     saveStats(state.stats);
+    if (state.tableMode === 'auto' && state.fastForwardAfterHu && activePlayerCount() > 1) {
+      state.fastForwardActive = true;
+    }
   }
 
   recordTrajectoryStep({
@@ -2101,9 +2406,9 @@ function recordHu(winnerSeat, fromSeat, tile, winRes, customStep = null) {
   renderAll();
 
   if (activePlayerCount() <= 1) {
-    schedule(() => finishFullRound('三家已胡，血战到底结束！'), 850);
+    schedule(() => finishFullRound('三家已胡，血战到底结束！'), getTimingDelays().postHuDelayMs);
   } else {
-    schedule(() => advanceToNextDraw(winnerSeat), 900);
+    schedule(() => advanceToNextDraw(winnerSeat), getTimingDelays().postHuDelayMs);
   }
 }
 
@@ -2119,6 +2424,9 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
     if (seat === 0) {
       state.stats.fullWins++;
       saveStats(state.stats);
+      if (state.tableMode === 'auto' && state.fastForwardAfterHu && activePlayerCount() > 1) {
+        state.fastForwardActive = true;
+      }
     }
   }
 
@@ -2142,10 +2450,10 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
   renderAll();
 
   if (activePlayerCount() <= 1) {
-    schedule(() => finishFullRound('血战三家胡牌，本局结束！'), 900);
+    schedule(() => finishFullRound('血战三家胡牌，本局结束！'), getTimingDelays().postHuDelayMs);
   } else {
     const lastWinner = winners[winners.length - 1].seat;
-    schedule(() => advanceToNextDraw(lastWinner), 900);
+    schedule(() => advanceToNextDraw(lastWinner), getTimingDelays().postHuDelayMs);
   }
 }
 
@@ -2167,6 +2475,8 @@ function advanceToNextDraw(afterSeat) {
 
   if (next !== 0) {
     runAiDrawTurn(next);
+  } else if (state.tableMode === 'auto') {
+    schedule(() => triggerPlayerWallDraw(null), getTimingDelays().playerAutoDrawMs);
   }
 }
 
@@ -2263,7 +2573,7 @@ function runAiDrawTurn(seat, fromTail = false) {
     }
 
     runAiDiscardTurn(seat, fromTail);
-  }, 420);
+  }, getTimingDelays().aiDrawMs);
 }
 
 function runAiDiscardTurn(seat, wasAfterKong = false) {
@@ -2288,7 +2598,7 @@ function runAiDiscardTurn(seat, wasAfterKong = false) {
 
     renderAll();
     resolveAfterDiscard(seat, tile, wasAfterKong);
-  }, 480);
+  }, getTimingDelays().aiDiscardMs);
 }
 
 function finishRoundByExhaustion() {
@@ -2683,8 +2993,89 @@ function bindGlobalEvents() {
   installInvokerFallback();
   if (dom.settingCountRule) dom.settingCountRule.value = state.countRule;
   if (dom.settingDealerRule) dom.settingDealerRule.value = state.dealerRule;
+  syncTableModeUI();
   syncStyleControlsUI();
   updateMistakeBadge();
+
+  // 桌务模式切换（自动麻将桌 vs 手抓练牌感）
+  for (const btn of document.querySelectorAll('[data-table-mode]')) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.tableMode;
+      if (state.tableMode === next) return;
+      state.tableMode = next;
+      if (next === 'auto' && detectMobileViewport()) {
+        state.autoSort = true;
+      }
+      saveSettings(state.countRule, state.dealerRule, state.tableMode, state.autoSort, state.fastForwardAfterHu);
+      syncTableModeUI();
+      showToast(
+        next === 'auto'
+          ? '已切至「自动麻将桌」：自动洗牌、开门、发牌与摸牌'
+          : '已切至「手抓练牌感」：恢复自判开门、自数墩切口与零自动理牌',
+        'info',
+        2200,
+      );
+      if (state.phase === 'PLAY_DRAW' && state.turnSeat === 0 && next === 'auto') {
+        schedule(() => triggerPlayerWallDraw(null), getTimingDelays().playerAutoDrawMs);
+      } else if (state.phase === 'DEALING' && next === 'auto') {
+        advanceDealingLoop();
+      } else if (state.phase === 'PICK_WALL' && next === 'auto') {
+        runAutoOpeningSequence();
+      } else {
+        renderAll();
+      }
+    });
+  }
+
+  dom.settingAutoSort?.addEventListener('change', (e) => {
+    state.autoSort = e.target.value === 'auto';
+    saveSettings(state.countRule, state.dealerRule, state.tableMode, state.autoSort, state.fastForwardAfterHu);
+    syncTableModeUI();
+    if (state.tableMode === 'auto' && state.autoSort && state.hands[0].length > 1) {
+      applyAutoSortIfEnabled({ keepDrawn: state.phase === 'PLAY_DISCARD' });
+      renderPlayerHand();
+    }
+    showToast(state.autoSort ? '自动麻将桌将自动按花色理牌' : '已切换为手动理牌（仅自动桌务）', 'info', 1800);
+  });
+
+  dom.btnMobileAutoSort?.addEventListener('click', () => {
+    state.autoSort = !state.autoSort;
+    saveSettings(state.countRule, state.dealerRule, state.tableMode, state.autoSort, state.fastForwardAfterHu);
+    syncTableModeUI();
+    if (state.tableMode === 'auto' && state.autoSort && state.hands[0].length > 1) {
+      applyAutoSortIfEnabled({ keepDrawn: state.phase === 'PLAY_DISCARD' });
+      renderPlayerHand();
+    }
+    showToast(`自动理牌已${state.autoSort ? '开启' : '关闭'}`, 'info', 1600);
+  });
+
+  dom.btnSortHand?.addEventListener('click', () => handleManualAutoSortClick());
+  dom.btnFastForward?.addEventListener('click', () => {
+    state.fastForwardActive = !state.fastForwardActive;
+    renderTouchTileBar();
+  });
+
+  // 移动端抽屉内牌风、静音与代理按钮
+  dom.mobileStyleSelect?.addEventListener('change', (e) => {
+    state.styleState.mode = e.target.value;
+    saveStyleState(state.styleState);
+    syncStyleControlsUI();
+    showToast(`已切换评测牌风：${getActiveStyleProfile().name}`, 'info', 2000);
+    renderPhaseUI();
+  });
+
+  dom.btnMobileMute?.addEventListener('click', () => {
+    dom.btnMute.click();
+  });
+
+  for (const proxyBtn of document.querySelectorAll('[data-mobile-proxy]')) {
+    proxyBtn.addEventListener('click', () => {
+      const targetId = proxyBtn.dataset.mobileProxy;
+      if (dom.mobileMenuDialog?.open) dom.mobileMenuDialog.close();
+      const target = document.getElementById(targetId);
+      target?.click();
+    });
+  }
 
   // 模式切换
   for (const btn of document.querySelectorAll('[data-game-mode]')) {
@@ -2802,6 +3193,10 @@ function bindGlobalEvents() {
     sound.setMuted(nextMuted);
     dom.btnMute.textContent = nextMuted ? '音效关' : '音效开';
     dom.btnMute.setAttribute('aria-pressed', String(nextMuted));
+    if (dom.btnMobileMute) {
+      dom.btnMobileMute.textContent = `音效：${nextMuted ? '关' : '开'}`;
+      dom.btnMobileMute.setAttribute('aria-pressed', String(nextMuted));
+    }
   });
 
   dom.btnNewRound.addEventListener('click', () => startNewRound());
@@ -2898,6 +3293,9 @@ function bindGlobalEvents() {
     dom.roundEndDialog.returnValue = '';
     if (val === 'next') {
       startNewRound();
+      if (state.tableMode === 'auto') {
+        handleRollDice();
+      }
     } else if (val === 'review') {
       const ep = buildCurrentPreviewEpisode();
       if (ep) reviewUI.openEpisode(ep, null, 'overview');

@@ -1,0 +1,944 @@
+/* ==========================================================================
+ * 牌感 · Mobile Automatic Mahjong Table & Phone-Native Responsive Experience
+ * 专为竖屏手机（375×812 / 390×844）打造一屏零滚动、四家牌河全可见、
+ * 7+7 双排拇指大牌与原生底部抽屉菜单体验，同时保持桌面端（> 640px）完全优雅不变
+ * ========================================================================== */
+
+/* ==========================================================================
+ * 1. 桌面端与通用组件基础样式（> 640px 保持干净无侵入）
+ * ========================================================================== */
+
+.mobile-menu-trigger {
+  display: none;
+}
+
+.mobile-menu-trigger .btn-badge[hidden],
+.mobile-menu-dialog .btn-badge[hidden],
+.touch-tile-bar[hidden] {
+  display: none !important;
+}
+
+/* 桌务模式分段按钮（顶栏首组） */
+.table-mode-seg {
+  border-color: rgb(226 192 122 / 0.28);
+  background: rgb(5 18 14 / 0.56);
+}
+
+/* 触控快捷出牌与理牌条（通用 & 桌面兜底） */
+.touch-tile-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgb(14 39 31 / 0.92), rgb(8 23 18 / 0.96));
+  border: 1px solid rgb(226 192 122 / 0.34);
+  box-shadow:
+    inset 0 1px 0 rgb(255 245 214 / 0.1),
+    0 4px 14px rgb(0 0 0 / 0.34);
+}
+
+.touch-tile-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 34px;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  background: rgb(255 255 255 / 0.08);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color 130ms ease-out, border-color 130ms ease-out, box-shadow 130ms ease-out, scale 110ms ease-out;
+}
+
+.touch-tile-bar button:active:not(:disabled) {
+  scale: 0.96;
+}
+
+.touch-tile-bar .touch-discard-btn,
+.touch-tile-bar button.is-discard {
+  background: linear-gradient(180deg, #f2555a, #be1b24);
+  border-color: #fecaca;
+  color: #fff;
+  font-weight: 800;
+  box-shadow: 0 3px 12px rgb(229 72 77 / 0.44);
+}
+
+.touch-tile-bar .touch-discard-btn:hover:not(:disabled),
+.touch-tile-bar button.is-discard:hover:not(:disabled) {
+  background: linear-gradient(180deg, #ff6469, #d4202b);
+  box-shadow: 0 4px 16px rgb(244 63 94 / 0.55);
+}
+
+.touch-tile-bar .touch-sort-btn,
+.touch-tile-bar button.is-gold {
+  background: linear-gradient(180deg, rgb(28 96 71 / 0.92), rgb(15 59 43 / 0.96));
+  border-color: rgb(245 214 142 / 0.52);
+  color: var(--gold-bright);
+}
+
+.touch-tile-bar .touch-tile-info,
+.touch-tile-bar .touch-hint-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  padding-inline: 4px;
+}
+
+/* 移动端原生菜单抽屉（桌面若打开亦保持精致居中弹框，仅 [open] 设 display: flex） */
+.mobile-menu-dialog {
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  border: 1px solid rgb(226 192 122 / 0.44);
+  background:
+    radial-gradient(ellipse 85% 40% at 50% 0%, rgb(22 122 86 / 0.24) 0%, transparent 64%),
+    linear-gradient(180deg, #102720 0%, #081612 100%);
+  color: var(--ink-primary);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.78);
+}
+
+.mobile-menu-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-menu-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(3 10 8 / 0.78);
+  backdrop-filter: blur(5px);
+}
+
+.mobile-menu-header {
+  flex: 0 0 auto;
+  position: relative;
+  padding: 14px 16px 12px;
+}
+
+.mobile-menu-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px 18px;
+  gap: 14px;
+}
+
+.mobile-menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgb(4 16 12 / 0.56);
+  border: 1px solid rgb(226 192 122 / 0.18);
+}
+
+.mobile-section-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mobile-section-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  letter-spacing: 0.03em;
+}
+
+.mobile-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  padding: 3px;
+  gap: 3px;
+}
+
+.mobile-seg .seg-btn {
+  min-block-size: 44px;
+  font-size: 13.5px;
+  justify-content: center;
+}
+
+.mobile-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mobile-select {
+  width: 100%;
+  min-block-size: 44px;
+  padding: 8px 34px 8px 12px;
+  border-radius: 9px;
+  border: 1px solid rgb(226 192 122 / 0.38);
+  background:
+    linear-gradient(45deg, transparent 50%, var(--gold-bright) 50%) calc(100% - 16px) 50% / 6px 6px no-repeat,
+    linear-gradient(135deg, var(--gold-bright) 50%, transparent 50%) calc(100% - 10px) 50% / 6px 6px no-repeat,
+    #081813;
+  color: var(--gold-bright);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  appearance: none;
+  cursor: pointer;
+}
+
+.mobile-select option {
+  background: #0c211a;
+  color: var(--ink-primary);
+}
+
+.mobile-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mobile-toggle-btn {
+  min-block-size: 44px;
+  font-size: 13px;
+  justify-content: center;
+}
+
+.mobile-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.mobile-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  min-block-size: 56px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  text-align: left;
+}
+
+.mobile-action-btn.is-span-2 {
+  grid-column: 1 / -1;
+  min-block-size: 58px;
+}
+
+.mobile-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.mobile-action-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  line-height: 1.25;
+}
+
+.mobile-action-btn.accent-btn .mobile-action-title {
+  color: var(--gold-bright);
+  font-size: 14.5px;
+}
+
+.mobile-action-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.mobile-seed-code {
+  font-size: 13px;
+  color: var(--gold-bright);
+  letter-spacing: 0.06em;
+}
+
+/* ==========================================================================
+ * 2. 移动端竖屏一屏沉浸牌桌（@media (max-width: 640px)）
+ * ========================================================================== */
+
+@media (max-width: 640px) {
+  body {
+    min-height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* 2.1 极简单行顶栏（~44px，零换行拥挤） */
+  .topbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    min-block-size: 44px;
+    padding: 4px max(7px, env(safe-area-inset-right, 0px)) 4px max(7px, env(safe-area-inset-left, 0px));
+  }
+
+  .brand {
+    gap: 0;
+    flex: 0 0 auto;
+  }
+
+  .brand-text {
+    display: none;
+  }
+
+  .brand-seal {
+    padding: 3px 6px;
+    font-size: 13px;
+    letter-spacing: 0;
+  }
+
+  .mode-controls {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 0;
+  }
+
+  /* 顶栏仅保留 [自动桌 | 手抓练牌感] 分段，其余全部一键收口到菜单抽屉 */
+  .mode-controls > :not(.table-mode-seg) {
+    display: none;
+  }
+
+  .table-mode-seg {
+    padding: 2px;
+  }
+
+  .table-mode-seg .seg-btn {
+    min-block-size: 30px;
+    padding: 2px 7px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .topbar-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  /* 隐藏桌面扩展按钮与“连对”胶囊，全部由“菜单”抽屉承接 */
+  .topbar-actions > .stat-pill:first-child,
+  #btn-seed-replay,
+  #btn-rules,
+  #btn-stats,
+  #btn-review-studio,
+  #btn-mistake-drill,
+  #btn-mute {
+    display: none;
+  }
+
+  .topbar-actions .stat-pill {
+    padding: 3px 7px;
+    gap: 3px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .topbar-actions #btn-new-round {
+    min-block-size: 32px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .mobile-menu-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-block-size: 32px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    border-color: rgb(226 192 122 / 0.42);
+    color: var(--gold-bright);
+    background: linear-gradient(180deg, rgb(22 72 54 / 0.9), rgb(11 43 32 / 0.95));
+  }
+
+  .mobile-menu-trigger .btn-badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+
+  /* 2.2 底部抽屉样式（从底缘弹出，拇指单手触达） */
+  .mobile-menu-dialog {
+    margin: auto 0 0;
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 86dvh;
+    border-radius: 18px 18px 0 0;
+    border-inline: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .mobile-menu-header {
+    padding-top: 18px;
+  }
+
+  .mobile-menu-header::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    translate: -50% 0;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgb(226 192 122 / 0.42);
+  }
+
+  .mobile-menu-dialog .close-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* 2.3 自动麻将桌竖屏布局（body[data-table-mode="auto"]）：四家牌河全可见！ */
+  body[data-table-mode="auto"] .table-stage {
+    padding: 4px 6px 2px;
+  }
+
+  body[data-table-mode="auto"] .table-frame {
+    height: min(440px, calc(100dvh - 280px));
+    min-height: 310px;
+    padding: 5px;
+    border-radius: 13px;
+  }
+
+  body[data-table-mode="auto"] .felt-table {
+    grid-template-columns: 56px minmax(0, 1fr) 56px;
+    grid-template-rows: 46px minmax(0, 1fr) 26px;
+  }
+
+  /* 四座信息与瘦身翡翠牌墙进度条 */
+  body[data-table-mode="auto"] .seat-top {
+    padding: 3px 4px 2px;
+    gap: 2px;
+  }
+
+  body[data-table-mode="auto"] .seat-bottom {
+    padding: 2px 4px 3px;
+  }
+
+  body[data-table-mode="auto"] .seat-left,
+  body[data-table-mode="auto"] .seat-right {
+    padding: 4px 2px;
+    gap: 4px;
+    justify-content: flex-start;
+  }
+
+  body[data-table-mode="auto"] .seat-top .seat-header {
+    padding: 1px 6px;
+    gap: 4px;
+    font-size: 10.5px;
+  }
+
+  body[data-table-mode="auto"] .seat-header.vertical {
+    max-width: 52px;
+    padding: 3px 3px;
+    gap: 2px 3px;
+    border-radius: 8px;
+    font-size: 10px;
+  }
+
+  body[data-table-mode="auto"] .seat-header.vertical .score-tag {
+    display: inline;
+    font-size: 9.5px;
+    color: var(--gold-soft);
+  }
+
+  body[data-table-mode="auto"] .seat-header.vertical .seat-name {
+    display: none;
+  }
+
+  body[data-table-mode="auto"] .wind-badge {
+    width: 17px;
+    height: 17px;
+    font-size: 10px;
+  }
+
+  body[data-table-mode="auto"] .dealer-tag,
+  body[data-table-mode="auto"] .void-tag,
+  body[data-table-mode="auto"] .hu-tag {
+    font-size: 9.5px;
+    padding: 0 3px;
+  }
+
+  /* 自动桌瘦身牌墙（可见余墩递减，绝不抢占牌河空间） */
+  body[data-table-mode="auto"] .wall-wrap {
+    padding: 1px 2px;
+    border-radius: 5px;
+  }
+
+  body[data-table-mode="auto"] .wall-track {
+    gap: 1.5px;
+  }
+
+  body[data-table-mode="auto"] .wall-horizontal {
+    height: 10px;
+    align-items: center;
+  }
+
+  body[data-table-mode="auto"] .wall-horizontal .wall-stack {
+    width: clamp(9px, 2.8vw, 13px);
+    height: 10px;
+  }
+
+  body[data-table-mode="auto"] .wall-vertical {
+    width: 10px;
+    align-items: center;
+  }
+
+  body[data-table-mode="auto"] .wall-vertical .wall-stack {
+    width: 10px;
+    height: clamp(8px, 2.1vw, 11px);
+  }
+
+  body[data-table-mode="auto"] .stack-block {
+    border-radius: 2px;
+    box-shadow: 0 1px 0 #d5cbb4, 0 2px 3px rgb(0 0 0 / 0.35);
+  }
+
+  body[data-table-mode="auto"] .wall-stack.is-empty {
+    opacity: 0.1;
+  }
+
+  body[data-table-mode="auto"] .wall-stack.is-wall-origin::after {
+    width: 4px;
+    height: 4px;
+  }
+
+  /* 左右侧副露压缩适配 56px 边列 */
+  body[data-table-mode="auto"] .opp-side-body {
+    gap: 3px;
+    align-items: center;
+  }
+
+  body[data-table-mode="auto"] .opp-melds {
+    gap: 2px;
+  }
+
+  body[data-table-mode="auto"] .opp-melds.vertical {
+    max-height: 180px;
+  }
+
+  body[data-table-mode="auto"] .opp-melds .meld-group {
+    padding: 1px 2px;
+    border-radius: 4px;
+    flex-wrap: wrap;
+    max-width: 38px;
+    justify-content: center;
+  }
+
+  body[data-table-mode="auto"] .opp-melds .mini-tile {
+    width: 15px;
+    height: 21px;
+    border-radius: 2.5px;
+  }
+
+  /* 恢复四家牌河全部可见（北河 / 西河 / 东河 / 南河） */
+  body[data-table-mode="auto"] .center-arena {
+    grid-template-rows: minmax(46px, auto) minmax(0, 1fr) minmax(46px, auto);
+    padding: 2px 3px;
+    gap: 3px;
+  }
+
+  body[data-table-mode="auto"] .river {
+    padding: 2px;
+    gap: 2px;
+    border-radius: 6px;
+  }
+
+  body[data-table-mode="auto"] .river-middle {
+    grid-template-columns: 48px minmax(0, 1fr) 48px;
+    gap: 3px;
+    align-items: stretch;
+  }
+
+  body[data-table-mode="auto"] .river-left,
+  body[data-table-mode="auto"] .river-right {
+    display: flex;
+    max-height: 168px;
+    align-content: flex-start;
+    justify-content: center;
+  }
+
+  body[data-table-mode="auto"] .river .mini-tile {
+    width: 18px;
+    height: 25px;
+    padding: 1px;
+    border-radius: 3px;
+    box-shadow: 0 1.5px 0 #9f927a, 0 2px 3px rgb(0 0 0 / 0.32);
+  }
+
+  /* 中央骰盘与行动区超紧凑化 */
+  body[data-table-mode="auto"] .center-hub {
+    padding: 5px 5px;
+    gap: 4px;
+    border-radius: 10px;
+  }
+
+  body[data-table-mode="auto"] .compass-ring {
+    padding: 12px 16px 14px;
+    gap: 2px;
+    border-radius: 9px;
+  }
+
+  body[data-table-mode="auto"] .compass-pos {
+    font-size: 9.5px;
+    padding: 0 3px;
+  }
+
+  body[data-table-mode="auto"] .dice-tray {
+    gap: 6px;
+    padding: 2px 3px;
+  }
+
+  body[data-table-mode="auto"] .die {
+    width: 26px;
+    height: 26px;
+    padding: 3px;
+    border-radius: 5px;
+  }
+
+  body[data-table-mode="auto"] .pip {
+    width: 4.5px;
+    height: 4.5px;
+  }
+
+  body[data-table-mode="auto"] .pip.is-big {
+    width: 7px;
+    height: 7px;
+  }
+
+  body[data-table-mode="auto"] .dice-summary {
+    font-size: 10.5px;
+  }
+
+  /* 自动桌模式隐藏冗长 6 步手抓流程条，保持中央干脆利落 */
+  body[data-table-mode="auto"] .flow-stepper {
+    display: none;
+  }
+
+  body[data-table-mode="auto"] .phase-title {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  body[data-table-mode="auto"] .phase-desc {
+    display: none;
+  }
+
+  body[data-table-mode="auto"] .phase-actions {
+    margin-top: 4px;
+    gap: 5px;
+  }
+
+  body[data-table-mode="auto"] .phase-actions .gold-btn {
+    min-block-size: 40px;
+    padding: 6px 14px;
+    font-size: 13px;
+  }
+
+  /* 2.4 手抓模式在移动端的温和留白优化 */
+  body:not([data-table-mode="auto"]) .table-stage {
+    padding: 4px 6px 2px;
+  }
+
+  body:not([data-table-mode="auto"]) .table-frame {
+    min-height: 310px;
+    padding: 5px;
+  }
+
+  /* 2.5 玩家手牌工作台：拇指友好 7+7 双排大牌（零横向滚动！） */
+  .player-dock {
+    padding: 5px max(6px, env(safe-area-inset-right, 0px)) 8px max(6px, env(safe-area-inset-left, 0px));
+    gap: 4px;
+  }
+
+  .dock-top-bar {
+    gap: 4px 8px;
+  }
+
+  .player-meta {
+    gap: 5px;
+    font-size: 12px;
+  }
+
+  .paigan-meter {
+    display: none;
+  }
+
+  .live-eval-slot {
+    min-height: 24px;
+  }
+
+  .live-eval-pill {
+    min-height: 25px;
+    padding: 2px 8px;
+    font-size: 11px;
+    gap: 5px;
+  }
+
+  .dock-tools {
+    gap: 5px;
+  }
+
+  .dock-tools .ghost-btn {
+    min-block-size: 32px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+  }
+
+  .action-bar {
+    width: 100%;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .action-bar:empty {
+    display: none;
+  }
+
+  .claim-btn {
+    min-block-size: 42px;
+    padding: 6px 14px;
+    font-size: 14px;
+    border-radius: 10px;
+  }
+
+  .touch-tile-bar {
+    gap: 6px;
+    padding: 4px 6px;
+  }
+
+  .touch-tile-bar button {
+    min-block-size: 40px;
+    padding: 5px 12px;
+    font-size: 13px;
+    border-radius: 9px;
+  }
+
+  .touch-tile-bar .touch-discard-btn,
+  .touch-tile-bar button.is-discard {
+    padding-inline: 16px;
+    font-size: 13.5px;
+  }
+
+  .hand-tray {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    min-height: 0;
+  }
+
+  .player-melds {
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .player-melds:empty {
+    display: none;
+  }
+
+  .player-melds .mini-tile {
+    width: 20px;
+    height: 27px;
+  }
+
+  /* 双排 7+7 对称手牌架（所有 14 张立即可见可点，彻底消灭横滑！） */
+  .hand-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-end;
+    gap: 6px 3px;
+    overflow: visible;
+    padding: 10px 2px 4px;
+    min-height: 132px;
+  }
+
+  .hand-tile {
+    width: clamp(44px, 12.6vw, 49px);
+    height: clamp(60px, 16.5vw, 66px);
+    padding: 2px 2px 4px;
+    border-radius: 6px;
+    touch-action: manipulation;
+    box-shadow:
+      inset 0 1.5px 0 #ffffff,
+      inset 0 -2px 0 #d9ccb2,
+      0 3.5px 0 var(--jade-back),
+      0 5px 0 var(--jade-back-dark),
+      0 6px 10px rgb(0 0 0 / 0.46);
+  }
+
+  .hand-tile:last-child {
+    margin-inline-end: 0;
+  }
+
+  .hand-tile:hover:not(.is-dragging) {
+    translate: 0 -3px;
+  }
+
+  .hand-tile.is-selected:not(.is-dragging) {
+    translate: 0 -8px;
+    z-index: 6;
+    box-shadow:
+      0 0 0 2.5px var(--gold-bright),
+      0 0 14px rgb(255 209 102 / 0.42),
+      0 3.5px 0 var(--jade-back),
+      0 5px 0 var(--jade-back-dark),
+      0 10px 16px rgb(0 0 0 / 0.54);
+  }
+
+  /* 新摸进张不加左缝（保持 7+7 对齐），改用耀金边框与醒目顶标 */
+  .hand-tile.is-drawn-gap {
+    margin-left: 0;
+    box-shadow:
+      0 0 0 2px var(--gold-bright),
+      0 0 12px rgb(255 214 102 / 0.52),
+      inset 0 1.5px 0 #ffffff,
+      0 3.5px 0 var(--jade-back),
+      0 5px 0 var(--jade-back-dark),
+      0 6px 10px rgb(0 0 0 / 0.48);
+  }
+
+  .hand-tile.is-drawn-gap::before {
+    top: -12px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgb(26 16 4 / 0.94);
+    border: 1px solid var(--gold-bright);
+    font-size: 8.5px;
+    line-height: 1.35;
+  }
+
+  /* 移动端隐藏底部冗长键鼠说明，省出垂直空间给手牌与四河 */
+  .dock-hint {
+    display: none;
+  }
+
+  /* 2.6 移动端复盘评测室全屏 Sheet 体验 */
+  .review-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    border: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .review-modal-header {
+    padding: 10px 14px;
+  }
+
+  .review-modal-header h1 {
+    font-size: 16px;
+  }
+
+  .review-subtitle {
+    font-size: 11px;
+  }
+
+  .review-modal-header .close-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .review-tab,
+  .review-tabs > [role="tab"],
+  .review-tabs > button,
+  .rs-tab {
+    min-block-size: 42px;
+    padding-inline: 12px;
+  }
+
+  .review-panel:not([hidden]),
+  .review-tabpanel:not([hidden]),
+  .review-body,
+  .review-content,
+  .rs-panel {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .transport-btn,
+  .lens-btn,
+  .rs-lens-btn,
+  .review-btn {
+    min-block-size: 38px;
+  }
+
+  /* 通用小弹窗也适配手机宽度与底安全区 */
+  .modal-dialog:not(.review-dialog):not(.mobile-menu-dialog) {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 20px);
+  }
+}
+
+/* 极窄屏（<= 355px，如 320px 小屏）安全降级，确保 7 张一排绝不溢出 */
+@media (max-width: 355px) {
+  .topbar-actions .stat-pill .stat-label {
+    display: none;
+  }
+
+  .hand-tile {
+    width: clamp(39px, 12.2vw, 44px);
+    height: clamp(54px, 16vw, 60px);
+  }
+}
+
+/* ==========================================================================
+ * 3. 无障碍偏好适配（减少动态效果 & 强制高对比色彩）
+ * ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .touch-tile-bar button,
+  .mobile-menu-dialog *,
+  .mobile-menu-trigger,
+  .hand-tile {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .table-mode-seg .seg-btn.is-active,
+  .mobile-seg .seg-btn.is-active,
+  .mobile-menu-trigger,
+  .touch-tile-bar .touch-discard-btn,
+  .touch-tile-bar button.is-discard,
+  .hand-tile.is-drawn-gap,
+  .mobile-action-btn.accent-btn {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+
+  .mobile-menu-header::before {
+    background: Highlight;
+  }
+}
