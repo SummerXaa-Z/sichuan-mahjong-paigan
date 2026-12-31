@@ -121,11 +121,35 @@ export function chooseAiDiscard(handTiles, melds, voidSuit, visibleCounts = null
   return bestIdx;
 }
 
+function estimateWaitQuality(waits, handTiles, melds, visibleCounts = null) {
+  if (!Array.isArray(waits) || waits.length === 0) {
+    return { waitKinds: 0, liveTotal: 0, maxFan: -1 };
+  }
+  const ownedCounts = new Map();
+  for (const t of handTiles) ownedCounts.set(t.code, (ownedCounts.get(t.code) || 0) + 1);
+  for (const m of melds) {
+    for (const t of m.tiles || []) ownedCounts.set(t.code, (ownedCounts.get(t.code) || 0) + 1);
+  }
+  let liveTotal = 0;
+  let maxFan = -1;
+  for (const w of waits) {
+    const seen = Math.max(ownedCounts.get(w.code) || 0, getSeenCount(visibleCounts, w.code));
+    liveTotal += Math.max(0, 4 - seen);
+    if (w.fan > maxFan) maxFan = w.fan;
+  }
+  return { waitKinds: waits.length, liveTotal, maxFan };
+}
+
 /**
  * AI 决定是否碰某张别人打出的牌
+ * @param {Array} handTiles
+ * @param {Array} melds
+ * @param {string|null} voidSuit
+ * @param {object} tile
+ * @param {Map<string, number>|Record<string, number>|null} [visibleCounts=null]
  */
-export function shouldAiPong(handTiles, melds, voidSuit, tile) {
-  if (tile.suit === voidSuit) return false;
+export function shouldAiPong(handTiles, melds, voidSuit, tile, visibleCounts = null) {
+  if (!tile || tile.suit === voidSuit) return false;
   // 如果手上还有 3 张及以上缺门，先不急着碰
   const voidCount = handTiles.filter((t) => t.suit === voidSuit).length;
   if (voidCount >= 3) return false;
@@ -133,22 +157,70 @@ export function shouldAiPong(handTiles, melds, voidSuit, tile) {
   const sameCount = handTiles.filter((t) => t.code === tile.code).length;
   if (sameCount < 2) return false;
 
-  // 若碰完直接能听牌，必碰
-  let removed = 0;
-  const afterPong = handTiles.filter((t) => {
-    if (t.code === tile.code && removed < 2) {
-      removed++;
-      return false;
+  // 无副露且已有 >= 5 对（七对/龙七对雏形或已听七对），不轻易碰牌毁七对
+  if (melds.length === 0) {
+    const codeCnt = new Map();
+    for (const t of handTiles) {
+      if (t.suit === voidSuit) continue;
+      codeCnt.set(t.code, (codeCnt.get(t.code) || 0) + 1);
     }
-    return true;
-  });
-  const nextMelds = [...melds, { type: 'pong', tiles: [tile, tile, tile] }];
-  for (let i = 0; i < afterPong.length; i++) {
-    const rem = afterPong.filter((_, idx) => idx !== i);
-    if (findWaitingTiles(rem, nextMelds, voidSuit).length > 0) return true;
+    let pairCount = 0;
+    for (const c of codeCnt.values()) pairCount += Math.floor(c / 2);
+    if (pairCount >= 5) return false;
   }
 
-  // 否则 60% 倾向碰非顺子关键刻子
+  const beforeWaits = findWaitingTiles(handTiles, melds, voidSuit);
+  const beforeQual = estimateWaitQuality(beforeWaits, handTiles, melds, visibleCounts);
+
+  let removed = 0;
+  const takenTiles = [];
+  const afterPong = [];
+  for (const t of handTiles) {
+    if (t.code === tile.code && removed < 2) {
+      removed++;
+      takenTiles.push(t);
+    } else {
+      afterPong.push(t);
+    }
+  }
+  const nextMelds = [...melds, { type: 'pong', tiles: [...takenTiles, tile] }];
+
+  let bestAfterQual = { waitKinds: 0, liveTotal: 0, maxFan: -1 };
+  const seenDiscard = new Set();
+  for (let i = 0; i < afterPong.length; i++) {
+    const code = afterPong[i].code;
+    if (seenDiscard.has(code)) continue;
+    seenDiscard.add(code);
+    const rem = afterPong.filter((_, idx) => idx !== i);
+    const waits = findWaitingTiles(rem, nextMelds, voidSuit);
+    if (waits.length === 0) continue;
+    const qual = estimateWaitQuality(waits, rem, nextMelds, visibleCounts);
+    if (
+      qual.liveTotal > bestAfterQual.liveTotal ||
+      (qual.liveTotal === bestAfterQual.liveTotal && qual.maxFan > bestAfterQual.maxFan) ||
+      (qual.liveTotal === bestAfterQual.liveTotal &&
+        qual.maxFan === bestAfterQual.maxFan &&
+        qual.waitKinds > bestAfterQual.waitKinds)
+    ) {
+      bestAfterQual = qual;
+    }
+  }
+
+  // 若碰前已听牌，只在碰后仍有活叫且番型或听口实质变好时才碰，避免把宽听/大番拆成单吊或死叫
+  if (beforeQual.waitKinds > 0) {
+    if (bestAfterQual.waitKinds === 0 || bestAfterQual.liveTotal === 0) return false;
+    if (bestAfterQual.maxFan > beforeQual.maxFan && bestAfterQual.liveTotal >= Math.min(2, beforeQual.liveTotal)) {
+      return true;
+    }
+    return bestAfterQual.maxFan >= beforeQual.maxFan && bestAfterQual.liveTotal > beforeQual.liveTotal;
+  }
+
+  // 碰前未听牌：碰完能形成有活张的听牌才直接碰，避免碰进全绝张死叫
+  if (bestAfterQual.waitKinds > 0) {
+    return bestAfterQual.liveTotal > 0;
+  }
+
+  // 否则按手牌结构分判断（仅两张成对且不拆强联络）
   return sameCount === 2 && scoreHandStructure(afterPong, voidSuit) >= scoreHandStructure(handTiles, voidSuit) - 10;
 }
 

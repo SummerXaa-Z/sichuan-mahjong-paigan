@@ -26,6 +26,9 @@ import {
   evaluateWin,
   findWaitingTiles,
   hasVoidSuit,
+  sortWinnersBySeatOrder,
+  findQiangGangWinners,
+  resolveZimoWinTile,
 } from './rules.js';
 import {
   chooseAiVoidSuit,
@@ -37,6 +40,7 @@ import {
 } from './ai.js';
 import { createRng } from './rng.js';
 import {
+  computeShanten,
   analyzeDiscardCandidates,
   evaluateDiscardDecision,
   evaluateVoidDecision,
@@ -183,6 +187,8 @@ function clonePendingClaim(pc) {
     discardSeat: pc.discardSeat,
     tile: cloneTile(pc.tile),
     wasAfterKong: Boolean(pc.wasAfterKong),
+    isQiangGang: Boolean(pc.isQiangGang),
+    kongCode: typeof pc.kongCode === 'string' ? pc.kongCode : null,
     aiHuList: Array.isArray(pc.aiHuList)
       ? pc.aiHuList.map((item) => ({ seat: item.seat, winRes: cloneWinRes(item.winRes) }))
       : [],
@@ -415,6 +421,33 @@ export class EpisodeRecorder {
     this.styleProfile = normalizeStyleProfile(styleProfile);
     this.steps = [];
     this.turnCounter = 0;
+    this._lastDrawSeat = null;
+  }
+
+  restoreRecordedSteps(steps = [], turnCounter = 0) {
+    if (!Array.isArray(steps) || steps.length === 0) return;
+    this.steps = [];
+    for (const raw of steps) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      this.steps.push({
+        stepIndex: this.steps.length,
+        turnNumber: Number.isInteger(raw.turnNumber) && raw.turnNumber >= 0 ? raw.turnNumber : 0,
+        type: String(raw.type || 'EVENT'),
+        actorSeat: Number.isInteger(raw.actorSeat) ? raw.actorSeat : 0,
+        label: String(raw.label || ''),
+        detail: String(raw.detail || ''),
+        tile: raw.tile ? cloneTile(raw.tile) : null,
+        timestampMs: Number.isFinite(raw.timestampMs) && raw.timestampMs >= 0 ? raw.timestampMs : 0,
+        beforeSnapshot: raw.beforeSnapshot ? deepClonePlain(raw.beforeSnapshot) : null,
+        afterSnapshot: raw.afterSnapshot ? deepClonePlain(raw.afterSnapshot) : null,
+        decisionEval: raw.decisionEval ? deepClonePlain(raw.decisionEval) : null,
+      });
+    }
+    const maxStepTurn = this.steps.reduce((m, s) => Math.max(m, s.turnNumber || 0), 0);
+    this.turnCounter = Math.max(
+      Number.isInteger(turnCounter) && turnCounter >= 0 ? turnCounter : 0,
+      maxStepTurn,
+    );
     this._lastDrawSeat = null;
   }
 
@@ -697,168 +730,11 @@ function computeSafetyScore(tile, stateObj, viewerSeat = 0) {
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
-// 单花色 (melds -> maxTaatsu) 记忆化缓存，用于微秒级精确向听计算
-const SUIT_MT_CACHE = new Map();
-
-function encodeSuitCounts(arr) {
-  let key = 0;
-  for (let r = 1; r <= 9; r++) {
-    key = key * 5 + arr[r];
-  }
-  return key;
-}
-
-function getSuitMaxTaatsuByMelds(arr) {
-  const key = encodeSuitCounts(arr);
-  const cached = SUIT_MT_CACHE.get(key);
-  if (cached) return cached;
-
-  const best = [-1, -1, -1, -1, -1]; // best[m] = 该花色拆出 m 个面子时的最大搭子数
-  const work = arr.slice();
-
-  function dfsTaatsu(idx, m, t) {
-    while (idx <= 9 && work[idx] === 0) idx++;
-    if (idx > 9) {
-      if (t > best[m]) best[m] = t;
-      return;
-    }
-    // 跳过当前单张（至少留作孤张）
-    if (work[idx] >= 2) {
-      work[idx] -= 2;
-      dfsTaatsu(idx, m, t + 1);
-      work[idx] += 2;
-    }
-    if (idx <= 8 && work[idx + 1] > 0) {
-      work[idx]--;
-      work[idx + 1]--;
-      dfsTaatsu(idx, m, t + 1);
-      work[idx]++;
-      work[idx + 1]++;
-    }
-    if (idx <= 7 && work[idx + 2] > 0) {
-      work[idx]--;
-      work[idx + 2]--;
-      dfsTaatsu(idx, m, t + 1);
-      work[idx]++;
-      work[idx + 2]++;
-    }
-    // 放弃 idx 处一张作孤张
-    work[idx]--;
-    dfsTaatsu(idx, m, t);
-    work[idx]++;
-  }
-
-  function dfsMelds(idx, m) {
-    while (idx <= 9 && work[idx] === 0) idx++;
-    if (idx > 9) {
-      if (best[m] < 0) best[m] = 0;
-      return;
-    }
-    // 当前面子已定，转入搭子提取
-    dfsTaatsu(idx, m, 0);
-
-    // 刻子
-    if (work[idx] >= 3) {
-      work[idx] -= 3;
-      dfsMelds(idx, m + 1);
-      work[idx] += 3;
-    }
-    // 顺子
-    if (idx <= 7 && work[idx + 1] > 0 && work[idx + 2] > 0) {
-      work[idx]--;
-      work[idx + 1]--;
-      work[idx + 2]--;
-      dfsMelds(idx, m + 1);
-      work[idx]++;
-      work[idx + 1]++;
-      work[idx + 2]++;
-    }
-  }
-
-  dfsMelds(1, 0);
-  if (SUIT_MT_CACHE.size > 20000) SUIT_MT_CACHE.clear();
-  SUIT_MT_CACHE.set(key, best);
-  return best;
-}
-
 /**
- * 本地精确四川麻将向听数计算（支持常规 4 面子 1 将 + 四川暗七对/龙七对 + 定缺惩罚）
+ * 复用 evaluator.js 的统一四川麻将精确向听计算（含 5 张同牌幻影防线与缺门加法下界）
  */
 function computeLocalShanten(handTiles, melds = [], voidSuit = null) {
-  const fixedMelds = Array.isArray(melds) ? melds.length : 0;
-  const neededMelds = Math.max(0, 4 - fixedMelds);
-
-  const counts = { wan: Array(10).fill(0), tiao: Array(10).fill(0), tong: Array(10).fill(0) };
-  let voidCount = 0;
-  for (const t of handTiles) {
-    if (voidSuit && t.suit === voidSuit) {
-      voidCount++;
-    } else {
-      counts[t.suit][t.rank]++;
-    }
-  }
-
-  const activeSuits = SUITS.filter((s) => s !== voidSuit);
-
-  function evaluateWithoutHead(hasHead) {
-    const suitTables = activeSuits.map((s) => getSuitMaxTaatsuByMelds(counts[s]));
-    // 合并各花色的 (melds -> maxTaatsu)
-    let combined = [-1, -1, -1, -1, -1];
-    combined[0] = 0;
-    for (const tbl of suitTables) {
-      const next = [-1, -1, -1, -1, -1];
-      for (let m1 = 0; m1 <= neededMelds; m1++) {
-        if (combined[m1] < 0) continue;
-        for (let m2 = 0; m2 + m1 <= neededMelds; m2++) {
-          if (tbl[m2] < 0) continue;
-          const totM = m1 + m2;
-          const totT = combined[m1] + tbl[m2];
-          if (totT > next[totM]) next[totM] = totT;
-        }
-      }
-      combined = next;
-    }
-
-    let minShanten = 8;
-    for (let m = 0; m <= neededMelds; m++) {
-      if (combined[m] < 0) continue;
-      const t = Math.min(neededMelds - m, combined[m]);
-      const sh = 8 - 2 * (fixedMelds + m) - t - (hasHead ? 1 : 0);
-      if (sh < minShanten) minShanten = sh;
-    }
-    return minShanten;
-  }
-
-  let bestStd = evaluateWithoutHead(false);
-  for (const s of activeSuits) {
-    for (let r = 1; r <= 9; r++) {
-      if (counts[s][r] >= 2) {
-        counts[s][r] -= 2;
-        const sh = evaluateWithoutHead(true);
-        counts[s][r] += 2;
-        if (sh < bestStd) bestStd = sh;
-      }
-    }
-  }
-
-  // 四川暗七对 / 龙七对（4 张同牌按 2 对计入）
-  let bestSeven = 99;
-  if (fixedMelds === 0) {
-    let pairs = 0;
-    for (const s of activeSuits) {
-      for (let r = 1; r <= 9; r++) {
-        pairs += Math.floor(counts[s][r] / 2);
-      }
-    }
-    bestSeven = 6 - Math.min(7, pairs);
-  }
-
-  let res = Math.min(bestStd, bestSeven);
-  // 血战定缺硬约束：打牌后手里仍有缺门牌，则至少需先把缺门清完才能听牌
-  if (voidCount > 0 && handTiles.length % 3 === 1) {
-    res = Math.max(res, voidCount);
-  }
-  return res;
+  return computeShanten(handTiles, melds, voidSuit).shanten;
 }
 
 /**
@@ -1546,7 +1422,7 @@ export function getAlternativeActionsForStep(episode, stepIndex, styleProfile = 
         type: 'claim',
         claim: 'hu',
         tile: validClaimTile ? cloneTile(validClaimTile) : null,
-        label: `改选：胡 ${tileLabel}（${huPatterns.join('·')} ${huMult}倍）`,
+        label: `改选：${pc.isQiangGang ? '抢杠胡' : '胡'} ${tileLabel}（${huPatterns.join('·')} ${huMult}倍）`,
         isActual: actualClaim === 'hu',
         evalPreview: {
           score: typeof m?.score === 'number' ? m.score : 100 + huMult * 10,
@@ -1756,16 +1632,7 @@ function settlePointKongPayout(sim, winnerSeat, fromSeat) {
 }
 
 function checkQiangGangWinners(sim, kongSeat, tile) {
-  const winners = [];
-  for (let offset = 1; offset <= 3; offset++) {
-    const seat = (kongSeat + offset) % 4;
-    if (isSeatHu(sim, seat)) continue;
-    const winRes = evaluateWin([...sim.hands[seat], tile], sim.melds[seat], sim.voidSuits[seat], {
-      isQiangGang: true,
-    });
-    if (winRes) winners.push({ seat, winRes });
-  }
-  return winners;
+  return findQiangGangWinners(sim.hands, sim.melds, sim.voidSuits, sim.huRecords, kongSeat, tile);
 }
 
 function chooseSeat0ClaimInSim(sim, pendingClaim, styleProfile = null) {
@@ -1841,7 +1708,7 @@ function chooseSeat0ClaimInSim(sim, pendingClaim, styleProfile = null) {
       return 'pass';
     }
 
-    if (shouldAiPong(hand, melds, voidSuit, tile)) return 'pong';
+    if (shouldAiPong(hand, melds, voidSuit, tile, computeVisibleTileCounts(sim, 0))) return 'pong';
 
     // 稳健小胡流或一般牌风：碰后打出一张能严格推进向听则碰
     const seen = new Set();
@@ -2150,7 +2017,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
     for (let offset = 1; offset <= 3; offset++) {
       const seat = (discardSeat + offset) % 4;
       if (seat === 0 || isSeatHu(sim, seat)) continue;
-      if (shouldAiPong(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile)) {
+      if (shouldAiPong(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile, computeVisibleTileCounts(sim, seat))) {
         popTileFromRiver(sim.rivers[discardSeat], tile);
         const taken = [];
         const rest = [];
@@ -2171,34 +2038,73 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
     advanceToNextDraw(discardSeat);
   }
 
+  function takeTileFromHand(hand, tile) {
+    if (!Array.isArray(hand) || !tile) return null;
+    let idx = tile.id ? hand.findIndex((t) => t.id === tile.id) : -1;
+    if (idx === -1 && tile.code) idx = hand.findIndex((t) => t.code === tile.code);
+    if (idx === -1) return null;
+    return hand.splice(idx, 1)[0];
+  }
+
   function executeSeat0Claim(claimType) {
     const pc = sim.pendingClaim;
     if (!pc) return;
     sim.pendingClaim = null;
     const { discardSeat, tile, wasAfterKong } = pc;
+    const isQiangGang = Boolean(pc.isQiangGang);
+    const huContext = isQiangGang ? { isQiangGang: true } : { isGangShangPao: wasAfterKong };
 
     // 基于当前手牌实时重算 AI 截胡（确保蒙特卡洛洗牌后的规则严格合法）
     const liveAiHuList = [];
     for (let offset = 1; offset <= 3; offset++) {
       const seat = (discardSeat + offset) % 4;
       if (seat === 0 || isSeatHu(sim, seat)) continue;
-      const huRes = canAiHuOnDiscard(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile, {
-        isGangShangPao: wasAfterKong,
-      });
+      const huRes = canAiHuOnDiscard(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile, huContext);
       if (huRes) liveAiHuList.push({ seat, winRes: huRes });
     }
 
-    const seat0Hu = evaluateWin([...sim.hands[0], tile], sim.melds[0], sim.voidSuits[0], {
-      isGangShangPao: wasAfterKong,
-    });
+    const seat0Hu = evaluateWin([...sim.hands[0], tile], sim.melds[0], sim.voidSuits[0], huContext);
 
     if (claimType === 'hu' && seat0Hu) {
-      popTileFromRiver(sim.rivers[discardSeat], tile);
-      const winners = [{ seat: 0, winRes: seat0Hu }, ...liveAiHuList];
+      const claimedTile = isQiangGang
+        ? takeTileFromHand(sim.hands[discardSeat], tile) || cloneTile(tile)
+        : (popTileFromRiver(sim.rivers[discardSeat], tile), tile);
+      const winners = sortWinnersBySeatOrder(discardSeat, [{ seat: 0, winRes: seat0Hu }, ...liveAiHuList]);
       winners.forEach((item, idx) => {
-        sim.hands[item.seat].push(cloneWinningTileForWinner(tile, idx, item.seat));
+        sim.hands[item.seat].push(cloneWinningTileForWinner(claimedTile, idx, item.seat));
       });
-      recordPointHu(discardSeat, tile, winners);
+      recordPointHu(discardSeat, claimedTile, winners, isQiangGang);
+      return;
+    }
+
+    if (isQiangGang) {
+      if (claimType === 'pass') {
+        pushEvent(0, 'PASS', `南家 放弃抢杠（${tileShortLabel(tile)}）`, tile);
+      }
+      if (liveAiHuList.length > 0) {
+        const claimedTile = takeTileFromHand(sim.hands[discardSeat], tile) || cloneTile(tile);
+        liveAiHuList.forEach((item, idx) => {
+          sim.hands[item.seat].push(cloneWinningTileForWinner(claimedTile, idx, item.seat));
+        });
+        recordPointHu(discardSeat, claimedTile, liveAiHuList, true);
+        return;
+      }
+      // 无人抢杠：完成原补杠者的补杠刮风并转入岭上补牌
+      const kongCode = pc.kongCode || tile.code;
+      const meld = sim.melds[discardSeat]?.find((m) => m.type === 'pong' && m.tiles[0]?.code === kongCode);
+      const kongTile = meld ? takeTileFromHand(sim.hands[discardSeat], tile) : null;
+      if (meld && kongTile && getRemainingWallCount(sim.wallState) > 0) {
+        meld.type = 'kong';
+        meld.tiles.push(kongTile);
+        settleAddKongPayout(sim, discardSeat);
+        sim.drawnTileId = null;
+        sim.pendingKongDraw = true;
+        sim.turnSeat = discardSeat;
+        sim.phase = 'PLAY_DRAW';
+        pushEvent(discardSeat, 'KONG', `${SEATS[discardSeat].short} 补杠 ${tileShortLabel(kongCode)}（刮风）`, kongTile);
+        return;
+      }
+      advanceToNextDraw(discardSeat);
       return;
     }
 
@@ -2284,7 +2190,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
     for (let offset = 1; offset <= 3; offset++) {
       const seat = (discardSeat + offset) % 4;
       if (seat === 0 || isSeatHu(sim, seat)) continue;
-      if (shouldAiPong(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile)) {
+      if (shouldAiPong(sim.hands[seat], sim.melds[seat], sim.voidSuits[seat], tile, computeVisibleTileCounts(sim, seat))) {
         popTileFromRiver(sim.rivers[discardSeat], tile);
         const taken = [];
         const rest = [];
@@ -2407,7 +2313,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
           isGangShangHua: sim.lastActionWasKong,
         });
         if (winRes) {
-          recordZimoHu(0, sim.hands[0][sim.hands[0].length - 1], winRes);
+          recordZimoHu(0, resolveZimoWinTile(sim.hands[0], sim.drawnTileId), winRes);
         } else {
           skipSelfActionOnce = true;
         }
@@ -2497,7 +2403,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
           isGangShangHua: sim.lastActionWasKong,
         });
         if (winRes) {
-          recordZimoHu(seat, sim.hands[seat][sim.hands[seat].length - 1], winRes);
+          recordZimoHu(seat, resolveZimoWinTile(sim.hands[seat], seat === 0 ? sim.drawnTileId : null), winRes);
           continue;
         }
 

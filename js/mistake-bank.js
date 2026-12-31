@@ -1206,7 +1206,7 @@ function buildScenarioLateDefense() {
 }
 
 /**
- * 情景 5：明杠下雨的诱惑（拆听还是开杠？）
+ * 情景 5：明杠刮风的诱惑（拆听还是开杠？）
  */
 function buildScenarioKongDilemma() {
   const { seedStr, seedInt } = normalizeSeed('SCN-KONG-05');
@@ -1279,7 +1279,7 @@ function buildScenarioKongDilemma() {
 
   return {
     id: 'scn-kong-dilemma',
-    title: '明杠下雨的诱惑：拆听还是开杠？',
+    title: '明杠刮风的诱惑：拆听还是开杠？',
     category: '开杠纪律',
     difficulty: '实战',
     description:

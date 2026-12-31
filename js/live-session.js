@@ -22,6 +22,7 @@ export const RESUMABLE_PHASES = new Set([
 const VALID_SUITS = new Set(SUITS);
 const MULTI_HU_ID_RE = /^(.+)__hu([0-3])$/;
 const TOTAL_TILES = TOTAL_STACKS * 2; // 108
+const MAX_RECORDED_STEPS = 160;
 
 export function isResumablePhase(phase) {
   return typeof phase === 'string' && RESUMABLE_PHASES.has(phase);
@@ -155,6 +156,38 @@ function cloneForkMeta(forkMeta) {
   return out;
 }
 
+function sanitizeCompactRecordedStep(rawStep, index) {
+  if (!isPlainObject(rawStep)) return null;
+  if (typeof rawStep.type !== 'string' || rawStep.type.trim().length === 0) return null;
+  const tile = rawStep.tile ? validateAndCloneTile(rawStep.tile) : null;
+  return {
+    stepIndex: index,
+    turnNumber: Number.isInteger(rawStep.turnNumber) && rawStep.turnNumber >= 0 ? rawStep.turnNumber : 0,
+    type: rawStep.type,
+    actorSeat: isValidSeat(rawStep.actorSeat) ? rawStep.actorSeat : 0,
+    label: typeof rawStep.label === 'string' ? rawStep.label : '',
+    detail: typeof rawStep.detail === 'string' ? rawStep.detail : '',
+    tile,
+    timestampMs: isFiniteNumber(rawStep.timestampMs) && rawStep.timestampMs >= 0 ? rawStep.timestampMs : 0,
+    // 不把每步重型 108 张快照塞进实时存档，仅保留核心轨迹与决策评分（避免移动端配额超限）
+    beforeSnapshot: null,
+    afterSnapshot: null,
+    decisionEval: isPlainObject(rawStep.decisionEval) ? deepCloneJsonSafe(rawStep.decisionEval) : null,
+  };
+}
+
+function serializeRecordedSteps(recorder) {
+  const rawSteps = Array.isArray(recorder?.steps) ? recorder.steps : [];
+  if (rawSteps.length === 0) return [];
+  const sliced = rawSteps.slice(-MAX_RECORDED_STEPS);
+  const out = [];
+  for (const st of sliced) {
+    const clean = sanitizeCompactRecordedStep(st, out.length);
+    if (clean) out.push(clean);
+  }
+  return out;
+}
+
 function countTakenSlots(stacks) {
   let taken = 0;
   for (const s of stacks) {
@@ -209,6 +242,11 @@ export function serializeLiveSession(state) {
       : countTakenSlots(state.wallState.stacks);
 
   const remainingWall = getRemainingWallCount(state.wallState);
+  const recordedSteps = serializeRecordedSteps(state.recorder);
+  const recorderTurnCounter =
+    Number.isInteger(state.recorder?.turnCounter) && state.recorder.turnCounter >= 0
+      ? state.recorder.turnCounter
+      : 0;
 
   return {
     version: LIVE_SESSION_VERSION,
@@ -255,6 +293,8 @@ export function serializeLiveSession(state) {
     pendingClaim: isPlainObject(state.pendingClaim) ? deepCloneJsonSafe(state.pendingClaim) : null,
     roundMetrics: isPlainObject(state.roundMetrics) ? deepCloneJsonSafe(state.roundMetrics) : null,
     forkMeta: cloneForkMeta(state.forkMeta),
+    recordedSteps,
+    recorderTurnCounter,
   };
 }
 
@@ -510,6 +550,12 @@ export function validateLiveSession(raw) {
     if (raw.pendingClaim.aiHuList !== undefined && !Array.isArray(raw.pendingClaim.aiHuList)) return null;
     pendingClaim = deepCloneJsonSafe(raw.pendingClaim);
     pendingClaim.tile = claimTile;
+    if (raw.pendingClaim.isQiangGang !== undefined) {
+      pendingClaim.isQiangGang = Boolean(raw.pendingClaim.isQiangGang);
+    }
+    if (raw.pendingClaim.kongCode !== undefined) {
+      pendingClaim.kongCode = typeof raw.pendingClaim.kongCode === 'string' ? raw.pendingClaim.kongCode : null;
+    }
   } else if (raw.pendingClaim !== null && raw.pendingClaim !== undefined) {
     if (!isPlainObject(raw.pendingClaim)) return null;
     pendingClaim = deepCloneJsonSafe(raw.pendingClaim);
@@ -543,6 +589,15 @@ export function validateLiveSession(raw) {
   if (raw.forkMeta !== null && raw.forkMeta !== undefined && !isPlainObject(raw.forkMeta)) return null;
 
   const remainingWall = getRemainingWallCount({ stacks: wallStacks });
+  const recordedSteps = [];
+  if (Array.isArray(raw.recordedSteps)) {
+    for (const rawStep of raw.recordedSteps.slice(-MAX_RECORDED_STEPS)) {
+      const clean = sanitizeCompactRecordedStep(rawStep, recordedSteps.length);
+      if (clean) recordedSteps.push(clean);
+    }
+  }
+  const recorderTurnCounter =
+    Number.isInteger(raw.recorderTurnCounter) && raw.recorderTurnCounter >= 0 ? raw.recorderTurnCounter : 0;
 
   return {
     version: LIVE_SESSION_VERSION,
@@ -587,6 +642,8 @@ export function validateLiveSession(raw) {
     pendingClaim,
     roundMetrics: raw.roundMetrics ? deepCloneJsonSafe(raw.roundMetrics) : null,
     forkMeta: raw.forkMeta ? cloneForkMeta(raw.forkMeta) : null,
+    recordedSteps,
+    recorderTurnCounter,
   };
 }
 
@@ -594,7 +651,7 @@ export function validateLiveSession(raw) {
 
 /**
  * 序列化并校验当前对局状态后写入 LIVE_SESSION_KEY。
- * 绝不触碰任何无关存储键；遇到非可恢复阶段或 QuotaExceededError 时安全返回 false。
+ * 绝不触碰任何无关存储键；配额不足时优先剥离轨迹保留 108 张核心牌局，遇不可恢复异常安全返回 false。
  */
 export function saveLiveSession(state, storage = getDefaultStorage()) {
   try {
@@ -603,8 +660,17 @@ export function saveLiveSession(state, storage = getDefaultStorage()) {
     const valid = validateLiveSession(payload);
     if (!valid) return false;
     if (!storage || typeof storage.setItem !== 'function') return false;
-    storage.setItem(LIVE_SESSION_KEY, JSON.stringify(valid));
-    return true;
+    try {
+      storage.setItem(LIVE_SESSION_KEY, JSON.stringify(valid));
+      return true;
+    } catch {
+      if (Array.isArray(valid.recordedSteps) && valid.recordedSteps.length > 0) {
+        const lean = { ...valid, recordedSteps: [], recorderTurnCounter: 0 };
+        storage.setItem(LIVE_SESSION_KEY, JSON.stringify(lean));
+        return true;
+      }
+      return false;
+    }
   } catch {
     return false;
   }

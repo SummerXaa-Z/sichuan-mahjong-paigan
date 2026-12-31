@@ -50,7 +50,7 @@ python3 -m http.server 4173 --bind 0.0.0.0
 node --test tests/*.test.mjs
 ```
 
-当前共 5 组、38 项自动化测试：
+当前共 7 组、44 项自动化测试：
 
 - `tests/rules.test.mjs`：108 张牌库、2–12 点开门、54 墩牌墙与跳牌、四川血战番型、手牌整洁度测试。
 - `tests/eval-and-replay.test.mjs`：5 张同牌幻影防线、缺门向听单调性、牌风分岔、6 道残局守恒、反事实确定性与错题本测试。
@@ -58,6 +58,7 @@ node --test tests/*.test.mjs
 - `tests/auto-table.test.mjs`：横竖屏移动端检测、桌务偏好容错、四川分色自动理牌、触控移牌、自动桌端到端血战守恒及音效静音持久化/iOS 解锁测试。
 - `tests/swap-three.test.mjs`：四川「换三张」三方向确定性路由、AI 选牌策略、非法选牌拦截及 20 副随机牌局 53 张守恒测试。
 - `tests/live-session.test.mjs`：中盘 5 阶段快照往返保真、108 张防篡改校验、损坏数据回退及存储隔离测试。
+- `tests/bugfix-regressions.test.mjs`：一炮多响顺位、抢杠胡双分支与续局守恒、统一向听防幻影听、AI 碰牌护听/护七对、续局轨迹留存与配额降级回归测试。
 
 完整实测验收记录、视口数据、已修复问题清单与未测边界见 [QA_REPORT.md](./QA_REPORT.md)。
 

@@ -36,6 +36,9 @@ import {
   findWaitingTiles,
   evaluateHandTidiness,
   hasVoidSuit,
+  sortWinnersBySeatOrder,
+  findQiangGangWinners,
+  resolveZimoWinTile,
 } from './rules.js';
 import { normalizeSeed, createRng, rollDiceWithRng } from './rng.js';
 import {
@@ -340,6 +343,7 @@ const state = {
   lastActionWasKong: false,
   lastDiscard: null,
   pendingClaim: null,
+  _lastLiveSessionSig: '',
   highlightedCode: null,
 
   // 定时器句柄
@@ -1433,13 +1437,18 @@ function renderPhaseUI() {
   }
 
   if (state.phase === 'CLAIM_PROMPT' && state.pendingClaim) {
-    const { discardSeat, tile, options } = state.pendingClaim;
-    dom.phaseTitle.textContent = `${SEATS[discardSeat].label} 打出【${tileShortLabel(tile)}】！`;
-    dom.phaseDesc.textContent = '你可以立即响应或选择过牌（评测引擎将记录本次鸣牌/防守决策）：';
+    const { discardSeat, tile, options, isQiangGang } = state.pendingClaim;
+    dom.phaseTitle.textContent = isQiangGang
+      ? `${SEATS[discardSeat].label} 补杠【${tileShortLabel(tile)}】！可抢杠胡！`
+      : `${SEATS[discardSeat].label} 打出【${tileShortLabel(tile)}】！`;
+    dom.phaseDesc.textContent = isQiangGang
+      ? '对方补杠时若恰好是你听口，可当场抢杠胡（额外 +1 番，对方补杠作废且不收刮风钱）：'
+      : '你可以立即响应或选择过牌（评测引擎将记录本次鸣牌/防守决策）：';
 
     const btns = [];
     if (options.hu) {
-      btns.push(`<button type="button" class="claim-btn claim-hu" data-claim="hu">胡！（${options.hu.patterns.join('·')} ${options.hu.multiplier}倍）</button>`);
+      const huPrefix = isQiangGang ? '抢杠胡！' : '胡！';
+      btns.push(`<button type="button" class="claim-btn claim-hu" data-claim="hu">${huPrefix}（${options.hu.patterns.join('·')} ${options.hu.multiplier}倍）</button>`);
     }
     if (options.kong) {
       btns.push(`<button type="button" class="claim-btn claim-kong" data-claim="kong">明杠 ${tileShortLabel(tile)}</button>`);
@@ -1503,9 +1512,46 @@ function getAvailableSelfActions() {
   return { hu, concealedKongs, addKongs };
 }
 
+function buildLiveSessionSignature() {
+  const wallDrawn = state.wallState?.totalDrawn ?? 0;
+  const hand0Ids = state.hands[0].map((t) => t.id).join(',');
+  const handLens = state.hands.map((h) => h.length).join(',');
+  const meldCounts = state.melds.map((ms) => ms.map((m) => `${m.type}:${m.tiles.length}`).join('+')).join('|');
+  const riverLens = state.rivers.map((r) => r.length).join(',');
+  const pc = state.pendingClaim
+    ? `${state.pendingClaim.discardSeat}:${state.pendingClaim.tile?.id || ''}:${state.pendingClaim.isQiangGang ? 1 : 0}`
+    : '';
+  const stepCount = state.recorder?.steps?.length ?? 0;
+  return [
+    state.roundNo,
+    state.seedStr,
+    state.phase,
+    state.turnSeat,
+    state.turnCount,
+    wallDrawn,
+    state.scores.join(','),
+    state.voidSuits.join(','),
+    state.huRecords.length,
+    state.swapDone ? 1 : 0,
+    state.drawnTileId || '',
+    state.pendingKongDraw ? 1 : 0,
+    state.lastActionWasKong ? 1 : 0,
+    hand0Ids,
+    handLens,
+    meldCounts,
+    riverLens,
+    pc,
+    stepCount,
+  ].join('#');
+}
+
 function persistLiveSessionIfActive() {
   if (state.gameMode === 'full' && isResumablePhase(state.phase) && state.wallState) {
-    saveLiveSession(state);
+    const sig = buildLiveSessionSignature();
+    if (sig === state._lastLiveSessionSig) return;
+    if (saveLiveSession(state)) {
+      state._lastLiveSessionSig = sig;
+    }
   }
 }
 
@@ -1612,6 +1658,7 @@ function startNewRound(customSeedStr = '') {
   state.lastActionWasKong = false;
   state.lastDiscard = null;
   state.pendingClaim = null;
+  state._lastLiveSessionSig = '';
   state.highlightedCode = null;
   state.latestDecisionStep = null;
   state.lastEpisode = null;
@@ -2326,7 +2373,7 @@ function handleSelfAction(action, code) {
 
   if (action === 'hu') {
     if (!selfAvail.hu) return;
-    const winTile = state.hands[0][state.hands[0].length - 1];
+    const winTile = resolveZimoWinTile(state.hands[0], state.drawnTileId);
     showTableCallout('自摸胡！', 'hu');
     recordHu(0, 0, winTile, selfAvail.hu, {
       stepType: 'SELF_ACTION',
@@ -2339,6 +2386,7 @@ function handleSelfAction(action, code) {
   }
 
   if (action === 'concealed_kong') {
+    if (!state.wallState || getRemainingWallCount(state.wallState) <= 0) return;
     const tiles = state.hands[0].filter((t) => t.code === code);
     if (tiles.length < 4) return;
     state.hands[0] = state.hands[0].filter((t) => t.code !== code);
@@ -2390,10 +2438,36 @@ function handleSelfAction(action, code) {
   }
 
   if (action === 'add_kong') {
+    if (!state.wallState || getRemainingWallCount(state.wallState) <= 0) return;
     const meld = state.melds[0].find((m) => m.type === 'pong' && m.tiles[0].code === code);
     const tileIdx = state.hands[0].findIndex((t) => t.code === code);
     if (!meld || tileIdx === -1) return;
     const [tile] = state.hands[0].splice(tileIdx, 1);
+
+    // 正统四川血战：补杠前先检他家能否抢杠胡（被抢杠则补杠作废、不收刮风钱）
+    const qgWinners = findQiangGangWinners(state.hands, state.melds, state.voidSuits, state.huRecords, 0, tile);
+    if (qgWinners.length > 0) {
+      state.drawnTileId = null;
+      qgWinners.forEach((w, idx) => {
+        state.hands[w.seat].push(idx === 0 ? tile : { ...tile, id: `${tile.id}__hu${w.seat}` });
+      });
+      showTableCallout(qgWinners.length > 1 ? '一炮多响·抢杠胡！' : '被抢杠胡！', 'hu');
+      recordMultiplePointHu(
+        0,
+        tile,
+        qgWinners,
+        {
+          stepType: 'SELF_ACTION',
+          label: `自己补杠【${tileShortLabel(code)}】遭抢杠胡`,
+          detail: selfEval.summary,
+          beforeSnapshot: beforeSnap,
+          decisionEval: selfEval,
+        },
+        true,
+      );
+      return;
+    }
+
     meld.type = 'kong';
     meld.tiles.push(tile);
     const deltas = [0, 0, 0, 0];
@@ -2498,7 +2572,8 @@ function resolveAfterDiscard(discardSeat, tile, wasAfterKong) {
       executeAiMingKong(seat, discardSeat, tile);
       return;
     }
-    if (shouldAiPong(state.hands[seat], state.melds[seat], state.voidSuits[seat], tile)) {
+    const vis = getVisibleTileCounts(state.hands, state.melds, state.rivers, seat);
+    if (shouldAiPong(state.hands[seat], state.melds[seat], state.voidSuits[seat], tile, vis)) {
       executeAiPong(seat, discardSeat, tile);
       return;
     }
@@ -2507,11 +2582,58 @@ function resolveAfterDiscard(discardSeat, tile, wasAfterKong) {
   advanceToNextDraw(discardSeat);
 }
 
+function removeTileFromSeatHand(seat, tile) {
+  const hand = state.hands[seat];
+  if (!Array.isArray(hand) || !tile) return null;
+  let idx = tile.id ? hand.findIndex((t) => t.id === tile.id) : -1;
+  if (idx === -1 && tile.code) idx = hand.findIndex((t) => t.code === tile.code);
+  if (idx === -1) return null;
+  return hand.splice(idx, 1)[0];
+}
+
+function completeAiAddKong(seat, kongCode, tile, beforeSnap = null) {
+  const snapBefore = beforeSnap || createBoardSnapshot(state);
+  const m = state.melds[seat].find((x) => x.type === 'pong' && x.tiles[0].code === kongCode);
+  const removed = m ? removeTileFromSeatHand(seat, tile) : null;
+  if (!m || !removed) {
+    advanceToNextDraw(seat);
+    return;
+  }
+  m.type = 'kong';
+  m.tiles.push(removed);
+  const deltas = [0, 0, 0, 0];
+  for (let s = 0; s < 4; s++) {
+    if (s !== seat && !state.huRecords.some((r) => r.seat === s)) {
+      state.scores[s] -= 1;
+      state.scores[seat] += 1;
+      deltas[s] -= 1;
+      deltas[seat] += 1;
+    }
+  }
+  showScoreDeltas(deltas);
+  showTableCallout(`${SEATS[seat].short} 刮风！`, 'kong');
+  showToast(`${SEATS[seat].label} 补杠刮风`, 'info', 1600);
+  sound.playClaim('kong');
+  state.turnSeat = seat;
+  state.pendingKongDraw = true;
+  state.phase = 'PLAY_DRAW';
+  recordTrajectoryStep({
+    type: 'KONG',
+    actorSeat: seat,
+    label: `${SEATS[seat].short}补杠【${tileShortLabel(kongCode)}】`,
+    tile: removed,
+    beforeSnapshot: snapBefore,
+    afterSnapshot: createBoardSnapshot(state),
+  });
+  renderAll();
+  runAiDrawTurn(seat, true);
+}
+
 function handlePlayerClaim(claimType) {
   if (state.phase !== 'CLAIM_PROMPT' || !state.pendingClaim) return;
   const beforeSnap = createBoardSnapshot(state);
   const evalCtx = buildEvalTableContext();
-  const { discardSeat, tile, aiHuList, options } = state.pendingClaim;
+  const { discardSeat, tile, aiHuList, options, isQiangGang, kongCode } = state.pendingClaim;
 
   const claimEval = evaluateClaimDecision({
     handTiles: state.hands[0],
@@ -2526,19 +2648,30 @@ function handlePlayerClaim(claimType) {
   state.pendingClaim = null;
 
   if (claimType === 'hu' && options.hu) {
-    state.rivers[discardSeat].pop();
-    const multiWinners = [{ seat: 0, winRes: options.hu }, ...aiHuList];
+    const claimedTile = isQiangGang
+      ? removeTileFromSeatHand(discardSeat, tile) || tile
+      : (state.rivers[discardSeat].pop(), tile);
+    const multiWinners = sortWinnersBySeatOrder(discardSeat, [{ seat: 0, winRes: options.hu }, ...aiHuList]);
     multiWinners.forEach((w, idx) => {
-      state.hands[w.seat].push(idx === 0 ? tile : { ...tile, id: `${tile.id}__hu${w.seat}` });
+      state.hands[w.seat].push(idx === 0 ? claimedTile : { ...claimedTile, id: `${claimedTile.id}__hu${w.seat}` });
     });
-    showTableCallout(multiWinners.length > 1 ? '一炮多响！' : '胡！', 'hu');
-    recordMultiplePointHu(discardSeat, tile, multiWinners, {
-      stepType: 'CLAIM',
-      label: `自己接炮胡【${tileShortLabel(tile)}】`,
-      detail: claimEval.summary,
-      beforeSnapshot: beforeSnap,
-      decisionEval: claimEval,
-    });
+    showTableCallout(
+      multiWinners.length > 1 ? (isQiangGang ? '一炮多响·抢杠胡！' : '一炮多响！') : isQiangGang ? '抢杠胡！' : '胡！',
+      'hu',
+    );
+    recordMultiplePointHu(
+      discardSeat,
+      claimedTile,
+      multiWinners,
+      {
+        stepType: 'CLAIM',
+        label: `自己${isQiangGang ? '抢杠胡' : '接炮胡'}【${tileShortLabel(claimedTile)}】`,
+        detail: claimEval.summary,
+        beforeSnapshot: beforeSnap,
+        decisionEval: claimEval,
+      },
+      Boolean(isQiangGang),
+    );
     return;
   }
 
@@ -2546,13 +2679,26 @@ function handlePlayerClaim(claimType) {
     recordTrajectoryStep({
       type: 'CLAIM',
       actorSeat: 0,
-      label: `放弃响牌【${tileShortLabel(tile)}】（过）`,
+      label: isQiangGang ? `放弃抢杠胡【${tileShortLabel(tile)}】（过）` : `放弃响牌【${tileShortLabel(tile)}】（过）`,
       detail: claimEval.summary,
       tile,
       beforeSnapshot: beforeSnap,
       afterSnapshot: createBoardSnapshot(state),
       decisionEval: claimEval,
     });
+    if (isQiangGang) {
+      if (aiHuList.length > 0) {
+        const claimedTile = removeTileFromSeatHand(discardSeat, tile) || tile;
+        aiHuList.forEach((item, idx) => {
+          state.hands[item.seat].push(idx === 0 ? claimedTile : { ...claimedTile, id: `${claimedTile.id}__hu${item.seat}` });
+        });
+        showTableCallout(aiHuList.length > 1 ? '一炮多响·抢杠胡！' : `${SEATS[aiHuList[0].seat].short} 抢杠胡！`, 'hu');
+        recordMultiplePointHu(discardSeat, claimedTile, aiHuList, null, true);
+        return;
+      }
+      completeAiAddKong(discardSeat, kongCode || tile.code, tile);
+      return;
+    }
     if (aiHuList.length > 0) {
       processAiHuList(discardSeat, tile, aiHuList);
       return;
@@ -2564,7 +2710,8 @@ function handlePlayerClaim(claimType) {
         executeAiMingKong(seat, discardSeat, tile);
         return;
       }
-      if (shouldAiPong(state.hands[seat], state.melds[seat], state.voidSuits[seat], tile)) {
+      const vis = getVisibleTileCounts(state.hands, state.melds, state.rivers, seat);
+      if (shouldAiPong(state.hands[seat], state.melds[seat], state.voidSuits[seat], tile, vis)) {
         executeAiPong(seat, discardSeat, tile);
         return;
       }
@@ -2795,11 +2942,12 @@ function recordHu(winnerSeat, fromSeat, tile, winRes, customStep = null) {
   }
 }
 
-function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
+function recordMultiplePointHu(fromSeat, tile, winners, customStep = null, isQiangGang = false) {
   sound.playClaim('hu');
+  const orderedWinners = sortWinnersBySeatOrder(fromSeat, winners);
   const names = [];
   const deltas = [0, 0, 0, 0];
-  for (const { seat, winRes } of winners) {
+  for (const { seat, winRes } of orderedWinners) {
     const order = state.huRecords.length + 1;
     state.huRecords.push({ seat, fromSeat, tile, winRes, order });
     state.scores[fromSeat] -= winRes.multiplier;
@@ -2817,10 +2965,11 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
   }
 
   showScoreDeltas(deltas);
+  const huKindLabel = isQiangGang ? '抢杠胡' : '接炮胡';
   recordTrajectoryStep({
     type: customStep?.stepType || 'HU',
-    actorSeat: customStep ? 0 : winners[0].seat,
-    label: customStep?.label || (winners.length > 1 ? `一炮多响：${names.join(' / ')}` : `${names[0]} 接炮胡`),
+    actorSeat: customStep ? 0 : orderedWinners[0].seat,
+    label: customStep?.label || (orderedWinners.length > 1 ? `一炮多响：${names.join(' / ')}` : `${names[0]} ${huKindLabel}`),
     detail: customStep?.detail || '',
     tile,
     beforeSnapshot: customStep?.beforeSnapshot || null,
@@ -2829,7 +2978,7 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
   });
 
   showToast(
-    winners.length > 1 ? `一炮多响！${names.join(' / ')}` : `${names[0]} 胡牌！`,
+    orderedWinners.length > 1 ? `一炮多响！${names.join(' / ')}` : `${names[0]} ${isQiangGang ? '抢杠胡' : '胡牌'}！`,
     'success',
     3000,
   );
@@ -2839,7 +2988,7 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null) {
   if (activePlayerCount() <= 1) {
     schedule(() => finishFullRound('血战三家胡牌，本局结束！'), getTimingDelays().postHuDelayMs);
   } else {
-    const lastWinner = winners[winners.length - 1].seat;
+    const lastWinner = orderedWinners[orderedWinners.length - 1].seat;
     schedule(() => advanceToNextDraw(lastWinner), getTimingDelays().postHuDelayMs);
   }
 }
@@ -2934,38 +3083,61 @@ function runAiDrawTurn(seat, fromTail = false) {
             showScoreDeltas(deltas);
             showTableCallout(`${SEATS[seat].short} 下雨！`, 'kong');
             showToast(`${SEATS[seat].label} 暗杠下雨`, 'info', 1600);
+            sound.playClaim('kong');
+            state.phase = 'PLAY_DRAW';
+            recordTrajectoryStep({
+              type: 'KONG',
+              actorSeat: seat,
+              label: `${SEATS[seat].short}暗杠【${tileShortLabel(kong.code)}】`,
+              beforeSnapshot: kongBefore,
+              afterSnapshot: createBoardSnapshot(state),
+            });
+            renderAll();
+            runAiDrawTurn(seat, true);
           } else {
             const m = state.melds[seat].find((x) => x.type === 'pong' && x.tiles[0].code === kong.code);
             const idx = state.hands[seat].findIndex((t) => t.code === kong.code);
-            if (m && idx !== -1) {
-              const [t] = state.hands[seat].splice(idx, 1);
-              m.type = 'kong';
-              m.tiles.push(t);
-              const deltas = [0, 0, 0, 0];
-              for (let s = 0; s < 4; s++) {
-                if (s !== seat && !state.huRecords.some((r) => r.seat === s)) {
-                  state.scores[s] -= 1;
-                  state.scores[seat] += 1;
-                  deltas[s] -= 1;
-                  deltas[seat] += 1;
-                }
-              }
-              showScoreDeltas(deltas);
-              showTableCallout(`${SEATS[seat].short} 刮风！`, 'kong');
-              showToast(`${SEATS[seat].label} 补杠刮风`, 'info', 1600);
+            if (!m || idx === -1) {
+              runAiDiscardTurn(seat, fromTail);
+              return;
             }
+            const kongTile = state.hands[seat][idx];
+            const qgWinners = findQiangGangWinners(state.hands, state.melds, state.voidSuits, state.huRecords, seat, kongTile);
+            const playerQg = qgWinners.find((w) => w.seat === 0) || null;
+            const otherAiQg = qgWinners.filter((w) => w.seat !== 0);
+
+            if (playerQg) {
+              // 玩家可抢杠胡：暂留补杠牌于 AI 手牌中以维持 108 张守恒并支持断线续局
+              state.pendingClaim = {
+                discardSeat: seat,
+                tile: kongTile,
+                wasAfterKong: false,
+                isQiangGang: true,
+                kongCode: kong.code,
+                aiHuList: otherAiQg,
+                options: { hu: playerQg.winRes, kong: false, pong: false },
+              };
+              state.phase = 'CLAIM_PROMPT';
+              renderAll();
+              announce(`${SEATS[seat].label}补杠${tileShortLabel(kongTile)}，可抢杠胡`);
+              return;
+            }
+
+            if (otherAiQg.length > 0) {
+              const [claimedTile] = state.hands[seat].splice(idx, 1);
+              otherAiQg.forEach((item, wIdx) => {
+                state.hands[item.seat].push(wIdx === 0 ? claimedTile : { ...claimedTile, id: `${claimedTile.id}__hu${item.seat}` });
+              });
+              showTableCallout(
+                otherAiQg.length > 1 ? '一炮多响·抢杠胡！' : `${SEATS[otherAiQg[0].seat].short} 抢杠胡！`,
+                'hu',
+              );
+              recordMultiplePointHu(seat, claimedTile, otherAiQg, null, true);
+              return;
+            }
+
+            completeAiAddKong(seat, kong.code, kongTile, kongBefore);
           }
-          sound.playClaim('kong');
-          state.phase = 'PLAY_DRAW';
-          recordTrajectoryStep({
-            type: 'KONG',
-            actorSeat: seat,
-            label: `${SEATS[seat].short}${kong.type === 'concealed' ? '暗杠' : '补杠'}【${tileShortLabel(kong.code)}】`,
-            beforeSnapshot: kongBefore,
-            afterSnapshot: createBoardSnapshot(state),
-          });
-          renderAll();
-          runAiDrawTurn(seat, true);
         }, 400);
         return;
       }
@@ -3088,6 +3260,7 @@ function finishFullRound(headline, auditLines = []) {
   clearAllTimers();
   stopSortTimer();
   clearLiveSession();
+  state._lastLiveSessionSig = '';
   state.pendingResumeSession = null;
   state.phase = 'ROUND_END';
 
@@ -3269,6 +3442,7 @@ function loadForkIntoLiveTable(episode, stepIndex, altAction = null) {
   state.lastActionWasKong = Boolean(snap.lastActionWasKong);
   state.lastDiscard = snap.lastDiscard ? JSON.parse(JSON.stringify(snap.lastDiscard)) : null;
   state.pendingClaim = snap.pendingClaim ? JSON.parse(JSON.stringify(snap.pendingClaim)) : null;
+  state._lastLiveSessionSig = '';
   state.latestDecisionStep = null;
   state.lastEpisode = null;
 
@@ -3396,6 +3570,7 @@ function resumeSavedLiveSession(session) {
   state.lastActionWasKong = Boolean(session.lastActionWasKong);
   state.lastDiscard = session.lastDiscard ? JSON.parse(JSON.stringify(session.lastDiscard)) : null;
   state.pendingClaim = session.pendingClaim ? JSON.parse(JSON.stringify(session.pendingClaim)) : null;
+  state._lastLiveSessionSig = '';
   state.forkMeta = session.forkMeta ? JSON.parse(JSON.stringify(session.forkMeta)) : null;
   state.roundMetrics = session.roundMetrics
     ? { ...state.roundMetrics, ...session.roundMetrics }
@@ -3412,6 +3587,11 @@ function resumeSavedLiveSession(session) {
     coachMode: state.coachMode,
     styleProfile: getActiveStyleProfile(),
   });
+  if (Array.isArray(session.recordedSteps) && session.recordedSteps.length > 0) {
+    state.recorder.restoreRecordedSteps(session.recordedSteps, session.recorderTurnCounter || 0);
+    const lastEvalStep = [...state.recorder.steps].reverse().find((s) => s.actorSeat === 0 && s.decisionEval);
+    if (lastEvalStep) state.latestDecisionStep = lastEvalStep;
+  }
   recordTrajectoryStep({
     type: 'RESUME_SESSION',
     actorSeat: 0,

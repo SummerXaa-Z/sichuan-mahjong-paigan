@@ -696,3 +696,51 @@ export function collectUnseenTiles(hands, wallState, viewerSeat = 0) {
   }
   return pool;
 }
+
+/**
+ * 按点炮/补杠者的逆时针顺位（offset 1..3）排列一炮多响赢家列表，
+ * 保证胡牌顺位（order）与最远胡家决定下一摸牌座的规则在主牌桌与模拟器中完全一致。
+ */
+export function sortWinnersBySeatOrder(fromSeat, winners) {
+  if (!Array.isArray(winners) || winners.length <= 1) {
+    return Array.isArray(winners) ? winners.slice() : [];
+  }
+  const baseSeat = Number.isInteger(fromSeat) ? ((fromSeat % 4) + 4) % 4 : 0;
+  return winners.slice().sort((a, b) => {
+    const offA = ((a.seat - baseSeat) % 4 + 4) % 4 || 4;
+    const offB = ((b.seat - baseSeat) % 4 + 4) % 4 || 4;
+    return offA - offB;
+  });
+}
+
+/**
+ * 检查某座补杠时，其他未胡座位中可「抢杠胡」的赢家列表（按逆时针顺位排列）
+ */
+export function findQiangGangWinners(hands, melds, voidSuits, huRecords, kongSeat, tile) {
+  if (!tile) return [];
+  const winners = [];
+  const huSeatSet = new Set((huRecords || []).map((r) => r.seat));
+  for (let offset = 1; offset <= 3; offset++) {
+    const seat = (kongSeat + offset) % 4;
+    if (huSeatSet.has(seat)) continue;
+    const seatHand = hands?.[seat];
+    if (!Array.isArray(seatHand)) continue;
+    const winRes = evaluateWin([...seatHand, tile], melds?.[seat] || [], voidSuits?.[seat] ?? null, {
+      isQiangGang: true,
+    });
+    if (winRes) winners.push({ seat, winRes });
+  }
+  return winners;
+}
+
+/**
+ * 优先按进张 ID 解析自摸胡牌张（兼容手动拖拽把刚摸牌插入手牌中段的情况）
+ */
+export function resolveZimoWinTile(handTiles, drawnTileId = null) {
+  if (!Array.isArray(handTiles) || handTiles.length === 0) return null;
+  if (drawnTileId) {
+    const found = handTiles.find((t) => t && t.id === drawnTileId);
+    if (found) return found;
+  }
+  return handTiles[handTiles.length - 1];
+}

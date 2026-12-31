@@ -2139,7 +2139,7 @@ export function evaluateClaimDecision({
           winRes: huWinRes,
           allowBigHandPassPingHu,
           rawUtility: util,
-          reason: `立即胡牌（${patterns}，${mult} 倍），落袋为安避免过水不胡`,
+          reason: `立即胡牌（${patterns}，${mult} 倍），先落袋为安`,
         });
       } else if (action === 'pong' && pongInfo) {
         let util = blendSB(pongInfo.pongSpeed, pongInfo.pongBig) + p.callBias * 0.7;
@@ -2297,7 +2297,7 @@ export function evaluateClaimDecision({
       crossStyleNote = `完全贴合你的【${profile.shortName}】响应纪律！对照参考：${otherText}。`;
     }
   } else if (bestAction === 'hu' && bestRes.allowBigHandPassPingHu && chosenAction === 'pass') {
-    crossStyleNote = `按【稳健小胡流】见胡必胡，但理解你【${profile.shortName}】“不胡平胡宁搏大牌”的魄力（留意过水不胡与牌墙余量）。`;
+    crossStyleNote = `按【稳健小胡流】见胡必胡，但理解你【${profile.shortName}】“不胡平胡宁搏大牌”的魄力（留意对手推进与牌墙余量）。`;
   }
 
   const tileName = normDiscard ? tileShortLabel(normDiscard) : '该牌';
@@ -2312,7 +2312,7 @@ export function evaluateClaimDecision({
     coachingTip = `虽然按常规${options[0].reason}更稳，但你的牌仍有高番升级空间；按【${profile.shortName}】可接受主动过平胡冲大牌，记得控好后盘余牌。`;
   } else if (bestAction === 'hu') {
     summary = `严重漏胡：放过${tileName}胡牌机会（选择了${chosenOpt.label}）`;
-    coachingTip = `血战到底中漏胡极其致命！${options[0].reason}，放弃胡牌不仅触发过水不胡，还可能反被对手自摸或查叫。`;
+    coachingTip = `血战到底中漏胡极其致命！${options[0].reason}，放弃现成胡牌不仅错失稳妥落袋，还可能反被对手自摸或流局查叫。`;
   } else if (chosenMatchesAltClaim) {
     summary = `风格取舍：对${tileName}选${chosenOpt.label}，按【${profile.shortName}】更倾向${options[0].label}`;
     coachingTip = `${chosenOpt.reason}；但按你当前【${profile.name}】目标，${options[0].reason}更顺手。`;
