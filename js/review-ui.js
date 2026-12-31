@@ -2242,6 +2242,30 @@ function ensureStudioStyles() {
   const style = document.createElement('style');
   style.id = STYLE_ELEMENT_ID;
   style.textContent = `
+@property --rs-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --rs-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes rs-reveal-fade-start {
+  to {
+    --rs-fade-start: var(--rs-fade-size);
+  }
+}
+
+@keyframes rs-hide-fade-end {
+  from {
+    --rs-fade-end: var(--rs-fade-size);
+  }
+}
+
 @layer review-studio-fallback {
   #review-dialog {
     width: min(1200px, calc(100vw - 24px));
@@ -2277,10 +2301,37 @@ function ensureStudioStyles() {
     gap: 6px;
     padding: 0 18px;
     overflow-x: auto;
-    scrollbar-width: thin;
+    scrollbar-width: none;
+    scroll-snap-type: inline proximity;
+    --rs-fade-size: 28px;
+    scroll-padding-inline: var(--rs-fade-size);
     background: rgb(5 18 14 / 0.82);
     border-bottom: 1px solid rgb(226 192 122 / 0.22);
     flex: 0 0 auto;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--rs-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--rs-fade-end) 100% no-repeat no-clip;
+    animation: rs-reveal-fade-start linear both, rs-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--rs-fade-size), calc(100% - var(--rs-fade-size)) 100%;
+  }
+
+  .rs-tablist::-webkit-scrollbar {
+    display: none;
+  }
+
+  @supports not (animation-timeline: scroll()) {
+    .rs-tablist {
+      animation: none;
+      transition: --rs-fade-start 180ms ease-out, --rs-fade-end 180ms ease-out;
+    }
+    .rs-tablist.more-start {
+      --rs-fade-start: var(--rs-fade-size);
+    }
+    .rs-tablist.more-end {
+      --rs-fade-end: var(--rs-fade-size);
+    }
   }
 
   .rs-tab {
@@ -2293,7 +2344,49 @@ function ensureStudioStyles() {
     font-size: 13.5px;
     font-weight: 600;
     white-space: nowrap;
+    scroll-snap-align: start;
     transition: color 140ms ease-out;
+  }
+
+  .rs-tab-short {
+    display: none;
+  }
+
+  @media (max-width: 900px) {
+    .rs-tablist {
+      gap: 2px;
+      padding: 0 10px;
+    }
+    .rs-tab {
+      padding: 11px 10px;
+      font-size: 12.5px;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .rs-tablist {
+      justify-content: space-between;
+      gap: 0;
+      padding: 0 6px;
+    }
+    .rs-tab {
+      flex: 1 1 0;
+      padding: 10px 4px;
+      font-size: 12.5px;
+      text-align: center;
+    }
+    .rs-tab-full {
+      display: none;
+    }
+    .rs-tab-short {
+      display: inline;
+    }
+    .rs-tab-count {
+      margin-left: 3px;
+      min-width: 17px;
+      height: 16px;
+      font-size: 10px;
+    }
   }
 
   .rs-tab:hover {
@@ -5001,7 +5094,7 @@ export class ReviewStudioUI {
             data-tab="${t.id}"
             aria-selected="${selected ? 'true' : 'false'}"
             tabindex="${selected ? '0' : '-1'}"
-          >${escapeHtml(t.label)}${badge}</button>`;
+          ><span class="rs-tab-full">${escapeHtml(t.label)}</span><span class="rs-tab-short">${escapeHtml(t.shortLabel)}</span>${badge}</button>`;
         }).join('')}
       </div>
       <div class="rs-panels">
@@ -5022,6 +5115,35 @@ export class ReviewStudioUI {
     `;
 
     this._renderActivePanelOnly();
+    this._attachTablistScrollHint();
+  }
+
+  _attachTablistScrollHint() {
+    if (typeof window === 'undefined' || !this.rootEl) return;
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline', 'scroll()')) {
+      return;
+    }
+    if (typeof IntersectionObserver === 'undefined') return;
+    if (this._tablistObserver) {
+      this._tablistObserver.disconnect();
+      this._tablistObserver = null;
+    }
+    const tablist = this.rootEl.querySelector('.rs-tablist');
+    if (!tablist) return;
+    const first = tablist.firstElementChild;
+    const last = tablist.lastElementChild;
+    if (!first || !last) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, intersectionRatio } of entries) {
+          tablist.classList.toggle(target === first ? 'more-start' : 'more-end', intersectionRatio < 1);
+        }
+      },
+      { root: tablist, threshold: 1, rootMargin: '1px' },
+    );
+    observer.observe(first);
+    observer.observe(last);
+    this._tablistObserver = observer;
   }
 
   _captureFocusToken(container) {

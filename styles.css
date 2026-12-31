@@ -1410,6 +1410,69 @@ button:disabled {
   translate: 0 -3px;
 }
 
+/* 换三张收进的新牌高亮与教练模式“打出即听”内角微章 */
+.hand-tile.is-swap-received:not(.is-dragging) {
+  border-color: #fde68a;
+  box-shadow:
+    0 0 0 2px #34d399,
+    0 0 12px rgb(52 211 153 / 0.42),
+    inset 0 2px 0 #ffffff,
+    0 5px 0 var(--jade-back),
+    0 7px 0 var(--jade-back-dark),
+    0 11px 16px rgb(0 0 0 / 0.5);
+}
+
+.hand-tile.is-tenpai-discard:not(.is-dragging) {
+  border-color: #86efac;
+}
+
+.tile-corner-badge {
+  position: absolute;
+  padding: 0 3.5px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  font-weight: 900;
+  line-height: 1.32;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.42);
+  z-index: 3;
+}
+
+.tile-corner-badge.is-tenpai {
+  bottom: 2px;
+  left: 2px;
+  background: linear-gradient(180deg, #10b981, #047857);
+  color: #ecfdf5;
+}
+
+.tile-corner-badge.is-swap-new {
+  top: 2px;
+  right: 2px;
+  background: linear-gradient(180deg, #34d399, #059669);
+  color: #032215;
+}
+
+.hotkey-hint {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.45;
+  opacity: 0.78;
+  vertical-align: 1px;
+}
+
+@media (pointer: coarse) {
+  .hotkey-hint {
+    display: none;
+  }
+}
+
 .dock-hint {
   margin: 0;
   text-align: center;
@@ -1581,11 +1644,97 @@ dialog::backdrop {
 .delta-pos {
   color: #4ade80;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .delta-neg {
   color: #f87171;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.delta-zero {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 单局收支流水折叠面板（原生 <details> + 渐进展开动效） */
+.score-ledger-details {
+  border-radius: 10px;
+  background: rgb(0 0 0 / 0.24);
+  border: 1px solid rgb(226 192 122 / 0.24);
+  overflow: hidden;
+}
+
+.score-ledger-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--gold-bright);
+  cursor: pointer;
+  user-select: none;
+}
+
+.score-ledger-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.score-ledger-details > summary::before {
+  content: "▸";
+  display: inline-block;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--gold-soft);
+  transition: rotate 180ms ease-out;
+}
+
+.score-ledger-details[open] > summary::before {
+  rotate: 90deg;
+}
+
+.score-ledger-details > summary:hover {
+  background: rgb(226 192 122 / 0.08);
+}
+
+.score-ledger-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.score-ledger-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .score-ledger-details::details-content {
+    transition: block-size 220ms ease-out, content-visibility 220ms ease-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .score-ledger-details > summary::before {
+    transition: none;
+  }
+}
+
+.score-ledger-content {
+  padding: 0 10px 10px;
+}
+
+.score-ledger-table {
+  font-size: 12px;
+}
+
+.score-ledger-table th:not(:first-child),
+.score-ledger-table td:not(:first-child) {
+  text-align: right;
+  width: 44px;
 }
 
 .wait-list {

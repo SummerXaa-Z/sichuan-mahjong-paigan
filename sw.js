@@ -6,7 +6,7 @@
  * - activate 自动清理旧版本缓存
  */
 
-const CACHE_NAME = 'paigan-mahjong-v20261231-1';
+const CACHE_NAME = 'paigan-mahjong-v20261231-2';
 
 const PRECACHE_ASSETS = [
   './',

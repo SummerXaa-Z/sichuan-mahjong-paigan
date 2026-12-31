@@ -834,3 +834,81 @@ export function applyTaxRefund(scores, kongPayouts, statusBySeat) {
   }
   return { deltas, lines };
 }
+
+/**
+ * 教练模式辅助：分析 2/5/8/11/14 张手牌中，打出哪些合法候选张后可直接听牌（含余张与最高番数）
+ * 严格遵守四川血战“有缺先打缺”规则，避免给出非法出牌提示。
+ */
+export function analyzeDiscardTenpaiMap(handTiles, melds = [], voidSuit = null, visibleCounts = null) {
+  const result = new Map();
+  if (!Array.isArray(handTiles) || handTiles.length % 3 !== 2 || !voidSuit) {
+    return result;
+  }
+
+  const hasVoidInHand = handTiles.some((t) => t && t.suit === voidSuit);
+  const seenCodes = new Set();
+
+  for (let i = 0; i < handTiles.length; i++) {
+    const tile = handTiles[i];
+    if (!tile || !tile.code) continue;
+    if (hasVoidInHand && tile.suit !== voidSuit) continue;
+    if (seenCodes.has(tile.code)) continue;
+    seenCodes.add(tile.code);
+
+    const rest = handTiles.slice(0, i).concat(handTiles.slice(i + 1));
+    const waits = findWaitingTiles(rest, melds, voidSuit);
+    if (waits.length === 0) continue;
+
+    let liveTotal = 0;
+    let maxFan = 0;
+    let maxMultiplier = 1;
+    const enrichedWaits = waits.map((w) => {
+      const seen = visibleCounts instanceof Map ? visibleCounts.get(w.code) || 0 : 0;
+      const left = Math.max(0, 4 - seen);
+      liveTotal += left;
+      if (w.fan > maxFan) maxFan = w.fan;
+      if (w.multiplier > maxMultiplier) maxMultiplier = w.multiplier;
+      return { ...w, left };
+    });
+
+    result.set(tile.code, {
+      waitCount: enrichedWaits.length,
+      liveTotal,
+      maxFan,
+      maxMultiplier,
+      waits: enrichedWaits,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * 记录一条本局收支流水（跳过全零变动），用于单局结算明细展示
+ */
+export function appendScoreLedgerEntry(ledger, reason, deltas) {
+  if (!Array.isArray(ledger) || !Array.isArray(deltas) || deltas.length !== 4) return null;
+  const cleanDeltas = deltas.map((d) => (Number.isFinite(Number(d)) ? Number(d) : 0));
+  if (cleanDeltas.every((d) => d === 0)) return null;
+  const entry = {
+    reason: typeof reason === 'string' && reason.trim() ? reason.trim() : '积分变动',
+    deltas: cleanDeltas,
+  };
+  ledger.push(entry);
+  return entry;
+}
+
+/**
+ * 汇总收支流水得到四家本局净盈亏，校验零和账目
+ */
+export function sumScoreLedgerDeltas(ledger) {
+  const totals = [0, 0, 0, 0];
+  if (!Array.isArray(ledger)) return totals;
+  for (const item of ledger) {
+    if (!item || !Array.isArray(item.deltas) || item.deltas.length !== 4) continue;
+    for (let s = 0; s < 4; s++) {
+      totals[s] += Number.isFinite(Number(item.deltas[s])) ? Number(item.deltas[s]) : 0;
+    }
+  }
+  return totals;
+}

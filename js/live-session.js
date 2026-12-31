@@ -214,6 +214,28 @@ function sanitizeKongPayouts(rawList) {
   return out;
 }
 
+function sanitizeSwapReceivedIds(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.filter((id) => typeof id === 'string' && id.trim().length > 0).slice(0, 6);
+}
+
+function sanitizeScoreLedger(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const item of rawList.slice(-120)) {
+    if (!isPlainObject(item)) continue;
+    if (!Array.isArray(item.deltas) || item.deltas.length !== 4) continue;
+    const deltas = item.deltas.map((d) => Number(d));
+    if (deltas.some((d) => !isFiniteNumber(d))) continue;
+    if (deltas.every((d) => d === 0)) continue;
+    out.push({
+      reason: typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim().slice(0, 120) : '积分变动',
+      deltas,
+    });
+  }
+  return out;
+}
+
 function countTakenSlots(stacks) {
   let taken = 0;
   for (const s of stacks) {
@@ -293,9 +315,11 @@ export function serializeLiveSession(state) {
         : isPlainObject(state.swapSummary)
           ? deepCloneJsonSafe(state.swapSummary)
           : null,
+    swapReceivedIds: sanitizeSwapReceivedIds(state.swapReceivedIds),
     taxRefund: Boolean(state.taxRefund),
     callTransfer: Boolean(state.callTransfer),
     kongPayouts: sanitizeKongPayouts(state.kongPayouts),
+    scoreLedger: sanitizeScoreLedger(state.scoreLedger),
     phase: state.phase,
     turnSeat: state.turnSeat,
     turnCount: Number.isInteger(state.turnCount) && state.turnCount >= 0 ? state.turnCount : 0,
@@ -647,9 +671,11 @@ export function validateLiveSession(raw) {
         : isPlainObject(raw.swapSummary)
           ? deepCloneJsonSafe(raw.swapSummary)
           : null,
+    swapReceivedIds: sanitizeSwapReceivedIds(raw.swapReceivedIds),
     taxRefund: Boolean(raw.taxRefund),
     callTransfer: Boolean(raw.callTransfer),
     kongPayouts: sanitizeKongPayouts(raw.kongPayouts),
+    scoreLedger: sanitizeScoreLedger(raw.scoreLedger),
     phase: raw.phase,
     turnSeat: raw.turnSeat,
     turnCount: raw.turnCount ?? 0,

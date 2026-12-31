@@ -42,6 +42,8 @@ import {
   recordKongPayout,
   applyCallTransfer,
   applyTaxRefund,
+  analyzeDiscardTenpaiMap,
+  appendScoreLedgerEntry,
 } from './rules.js';
 import { normalizeSeed, createRng, rollDiceWithRng } from './rng.js';
 import {
@@ -310,8 +312,10 @@ const state = {
   taxRefund: savedSettings.taxRefund !== false,
   callTransfer: savedSettings.callTransfer !== false,
   kongPayouts: [],
+  scoreLedger: [],
   swapDone: false,
   swapSelectedIds: [],
+  swapReceivedIds: [],
   swapSummary: null,
   pendingResumeSession: null,
   fastForwardActive: false,
@@ -399,10 +403,13 @@ const dom = {
   mobileStyleSelect: document.getElementById('mobile-style-select'),
   btnMobileAutoSort: document.getElementById('btn-mobile-autosort'),
   btnMobileSwapThree: document.getElementById('btn-mobile-swap-three'),
+  btnMobileTaxRefund: document.getElementById('btn-mobile-tax-refund'),
+  btnMobileCallTransfer: document.getElementById('btn-mobile-call-transfer'),
   btnMobileMute: document.getElementById('btn-mobile-mute'),
   mobileMistakeCount: document.getElementById('mobile-mistake-count'),
   mobileSeedLabel: document.getElementById('mobile-seed-label'),
   touchTileBar: document.getElementById('touch-tile-bar'),
+  dockHint: document.getElementById('dock-hint'),
   btnSortHand: document.getElementById('btn-sort-hand'),
   btnFastForward: document.getElementById('btn-fast-forward'),
   settingAutoSort: document.getElementById('setting-auto-sort'),
@@ -676,9 +683,50 @@ function syncTableModeUI() {
     dom.btnMobileSwapThree.textContent = `换三张：${state.swapThree ? '开' : '关'}`;
     dom.btnMobileSwapThree.setAttribute('aria-pressed', String(state.swapThree));
   }
+  if (dom.btnMobileTaxRefund) {
+    dom.btnMobileTaxRefund.textContent = `流局退税：${state.taxRefund ? '开' : '关'}`;
+    dom.btnMobileTaxRefund.setAttribute('aria-pressed', String(state.taxRefund));
+  }
+  if (dom.btnMobileCallTransfer) {
+    dom.btnMobileCallTransfer.textContent = `呼叫转移：${state.callTransfer ? '开' : '关'}`;
+    dom.btnMobileCallTransfer.setAttribute('aria-pressed', String(state.callTransfer));
+  }
   if (dom.btnSortHand) {
     dom.btnSortHand.hidden = !(state.tableMode === 'auto' && state.hands[0].length > 1);
   }
+  if (dom.dockHint) {
+    if (state.tableMode === 'auto' && state.autoSort) {
+      dom.dockHint.textContent =
+        '操作提示：轻点选牌看听口预览，再点或双击打出 · 热键：R 开局 / 1-3 定缺 / H 胡 / P 碰 / K 杠 / Esc 过 / V 复盘';
+    } else if (state.tableMode === 'auto') {
+      dom.dockHint.textContent =
+        '操作提示：按住手牌左右拖动插牌，也可点「一键理牌」 · 轮到出牌时双击或点「打出」 · 热键：H 胡 / P 碰 / K 杠 / Esc 过';
+    } else {
+      dom.dockHint.textContent =
+        '手感说明：按住手牌左右拖动插牌（绝不自动排序） · 轮到出牌时双击或向上拖直接打出 · 键盘 Tab + Space/←/→ 理牌 · 热键：R 掷骰 / D 抓牌 / H 胡 / P 碰 / K 杠 / Esc 过';
+    }
+  }
+}
+
+function getCoachTenpaiDiscardMap() {
+  if (
+    state.coachMode !== 'coach' ||
+    state.phase !== 'PLAY_DISCARD' ||
+    state.turnSeat !== 0 ||
+    !state.voidSuits[0]
+  ) {
+    return new Map();
+  }
+  const vis = getVisibleTileCounts(state.hands, state.melds, state.rivers, 0);
+  return analyzeDiscardTenpaiMap(state.hands[0], state.melds[0], state.voidSuits[0], vis);
+}
+
+function formatDiscardTenpaiBrief(info) {
+  if (!info || !Array.isArray(info.waits) || info.waits.length === 0) return '';
+  const shown = info.waits.slice(0, 3).map((w) => tileShortLabel(w)).join('·');
+  const tail = info.waitCount > 3 ? ` 等${info.waitCount}门` : '';
+  const fanPart = info.maxFan > 0 ? `·最高${info.maxFan}番` : '·平胡';
+  return `打出听 ${shown}${tail}（余${info.liveTotal}张${fanPart}）`;
 }
 
 function renderTouchTileBar() {
@@ -720,10 +768,18 @@ function renderTouchTileBar() {
   }
 
   if (!tile) {
+    // 换三张刚结束后在定缺前常驻展示换牌结果，避免提示条消失后忘掉收进的三张牌
+    if (state.phase === 'SORT_AND_VOID' && state.swapSummary) {
+      dom.touchTileBar.hidden = false;
+      dom.touchTileBar.classList.add('is-idle', 'is-swap-recap');
+      dom.touchTileBar.innerHTML = `<span class="touch-tile-info">${escapeHtml(state.swapSummary)}</span>`;
+      return;
+    }
     // 移动端保留固定高度占位条，彻底消除选牌时手牌向下跳动 50px 的误触问题
     if (isMobile && (state.phase === 'PLAY_DISCARD' || state.phase === 'PLAY_DRAW' || state.phase === 'SORT_AND_VOID')) {
       dom.touchTileBar.hidden = false;
       dom.touchTileBar.classList.add('is-idle');
+      dom.touchTileBar.classList.remove('is-swap-recap');
       const idleText =
         state.phase === 'SORT_AND_VOID'
           ? '先在上方选定缺花色，或轻点手牌微调位置'
@@ -733,11 +789,13 @@ function renderTouchTileBar() {
       dom.touchTileBar.innerHTML = `<span class="touch-tile-info">${idleText}</span>`;
     } else {
       dom.touchTileBar.hidden = true;
+      dom.touchTileBar.classList.remove('is-swap-recap');
       dom.touchTileBar.innerHTML = '';
     }
     return;
   }
 
+  dom.touchTileBar.classList.remove('is-swap-recap');
   const voidSuit = state.voidSuits[0];
   const mustPlayVoid = isPlayerTurnDiscard && voidSuit && state.hands[0].some((t) => t.suit === voidSuit);
   const blockedByVoid = mustPlayVoid && tile.suit !== voidSuit;
@@ -745,7 +803,7 @@ function renderTouchTileBar() {
   const idx = state.hands[0].findIndex((t) => t.id === tile.id);
   const canShift = state.hands[0].length > 1 && !(state.tableMode === 'auto' && state.autoSort);
 
-  // 教练模式下，展示该牌已见张数（手牌+副露+四河）与打出后听口预览
+  // 教练模式下，展示该牌已见张数（手牌+副露+四河）与打出后精准听口预览
   let seenHint = '';
   let discardTenpaiHint = '';
   if (state.coachMode === 'coach') {
@@ -753,10 +811,10 @@ function renderTouchTileBar() {
     const seen = vis.get(tile.code) || 0;
     seenHint = ` · 已见${seen}/4`;
     if (isPlayerTurnDiscard && !blockedByVoid && voidSuit) {
-      const rest = state.hands[0].filter((t) => t.id !== tile.id);
-      const waitsAfter = findWaitingTiles(rest, state.melds[0], voidSuit);
-      if (waitsAfter.length > 0) {
-        discardTenpaiHint = ` · 打出听${waitsAfter.length}门`;
+      const tenpaiMap = analyzeDiscardTenpaiMap(state.hands[0], state.melds[0], voidSuit, vis);
+      const tenpaiInfo = tenpaiMap.get(tile.code);
+      if (tenpaiInfo) {
+        discardTenpaiHint = ` <span class="touch-tenpai-chip">${escapeHtml(formatDiscardTenpaiBrief(tenpaiInfo))}</span>`;
       }
     }
   }
@@ -1196,6 +1254,11 @@ function renderPlayerHand() {
     ? hand.find((t) => t.id === state.swapSelectedIds[0])
     : null;
   const swapActiveSuit = firstSwapTile ? firstSwapTile.suit : null;
+  const swapReceivedSet =
+    state.phase === 'SORT_AND_VOID' && state.swapReceivedIds.length > 0
+      ? new Set(state.swapReceivedIds)
+      : null;
+  const tenpaiDiscardMap = getCoachTenpaiDiscardMap();
 
   dom.playerHand.innerHTML = hand
     .map((tile, idx) => {
@@ -1204,6 +1267,8 @@ function renderPlayerHand() {
       const isVoidTile = tile.suit === voidSuit;
       const blockedByVoid = mustPlayVoid && !isVoidTile;
       const isSwapPicked = Boolean(swapSet?.has(tile.id));
+      const isSwapReceived = Boolean(swapReceivedSet?.has(tile.id));
+      const tenpaiInfo = !blockedByVoid ? tenpaiDiscardMap.get(tile.code) || null : null;
       const isSwapLocked =
         isSwapPhase &&
         (!swapEligibleSuits.has(tile.suit) || (swapActiveSuit !== null && tile.suit !== swapActiveSuit));
@@ -1213,21 +1278,32 @@ function renderPlayerHand() {
         showVoidHint && isVoidTile ? 'is-void-hint' : '',
         blockedByVoid ? 'is-must-void-blocked' : '',
         isSwapPicked ? 'is-swap-picked' : '',
+        isSwapReceived ? 'is-swap-received' : '',
+        tenpaiInfo ? 'is-tenpai-discard' : '',
         isSwapLocked ? 'is-swap-locked' : '',
       ]
         .filter(Boolean)
         .join(' ');
 
+      const cornerBadges = [
+        isSwapReceived ? '<span class="tile-corner-badge is-swap-new" aria-hidden="true">新换</span>' : '',
+        tenpaiInfo ? '<span class="tile-corner-badge is-tenpai" aria-hidden="true">听</span>' : '',
+      ]
+        .filter(Boolean)
+        .join('');
+
       const statusNotes = [
         isDrawnGap ? '新摸进张' : '',
         isSwapPicked ? '已选入换三张' : '',
+        isSwapReceived ? '换三张新换进' : '',
         isVoidTile ? '缺门牌' : '',
+        tenpaiInfo ? `打出即听${tenpaiInfo.waitCount}门` : '',
         blockedByVoid ? '当前须先打缺门' : '',
       ]
         .filter(Boolean)
         .join('，');
       const ariaFull = `${label}，第${idx + 1}位${statusNotes ? `，${statusNotes}` : ''}，${isSwapPhase ? '点按选择或取消换三张' : '可拖拽或按空格理牌'}`;
-      return `<button type="button" class="${classes}" data-tile-id="${tile.id}" data-tile-code="${tile.code}" data-tile-label="${label}" aria-pressed="${isSwapPicked ? 'true' : 'false'}" aria-label="${ariaFull}">${renderTileFaceSvg(tile.suit, tile.rank)}</button>`;
+      return `<button type="button" class="${classes}" data-tile-id="${tile.id}" data-tile-code="${tile.code}" data-tile-label="${label}" aria-pressed="${isSwapPicked ? 'true' : 'false'}" aria-label="${ariaFull}">${renderTileFaceSvg(tile.suit, tile.rank)}${cornerBadges}</button>`;
     })
     .join('');
 
@@ -1398,6 +1474,11 @@ function renderPhaseUI() {
     return;
   }
 
+  if (state.phase !== 'READY' && state.phase !== 'PICK_WALL' && state.opening) {
+    const { d1, d2, sum, wallSeat } = state.opening;
+    dom.diceSummary.textContent = `${SEATS[state.dealerSeat].wind}庄 · ${d1}+${d2}=${sum}点 · ${SEATS[wallSeat].wallName}`;
+  }
+
   if (state.phase === 'SWAP_THREE') {
     const dir = pickSwapDirection(state.dice?.d1 || 1, state.dice?.d2 || 1);
     const picked = state.swapSelectedIds.length;
@@ -1405,8 +1486,8 @@ function renderPhaseUI() {
     dom.phaseDesc.textContent = `${dir.label}：请点击手牌选择 3 张同花色牌换出，或直接点「智能选3张」。`;
 
     dom.actionBar.innerHTML = `
-      <button type="button" class="claim-btn claim-pong" id="btn-swap-suggest">智能选3张</button>
-      <button type="button" class="claim-btn claim-hu" id="btn-swap-confirm" ${picked === 3 ? '' : 'disabled'}>确认换牌 (${picked}/3)</button>
+      <button type="button" class="claim-btn claim-pong" id="btn-swap-suggest">智能选3张<kbd class="hotkey-hint">S</kbd></button>
+      <button type="button" class="claim-btn claim-hu" id="btn-swap-confirm" ${picked === 3 ? '' : 'disabled'}>确认换牌 (${picked}/3)<kbd class="hotkey-hint">Enter</kbd></button>
       <button type="button" class="claim-btn claim-pass" id="btn-swap-clear" ${picked > 0 ? '' : 'disabled'}>清空</button>
     `;
     document.getElementById('btn-swap-suggest')?.addEventListener('click', handleAutoPickSwapThree);
@@ -1421,7 +1502,7 @@ function renderPhaseUI() {
 
   if (state.phase === 'SORT_AND_VOID') {
     dom.phaseTitle.textContent = state.tableMode === 'auto' ? '请选定缺一门' : '第三步：手动理牌 + 选定缺门';
-    dom.phaseDesc.textContent =
+    const baseDesc =
       state.tableMode === 'auto'
         ? state.autoSort
           ? '手牌已自动分花色理顺！点选本局要打缺的一门花色立即开打。'
@@ -1429,6 +1510,7 @@ function renderPhaseUI() {
         : state.gameMode === 'drill'
           ? '电脑绝不替你排序！先亲手把牌拖顺，再选出最适合打缺的一门完成本轮牌感与定缺评测。'
           : '起手牌保持原始抓牌乱序！先亲手拖牌理顺，再选定缺一门（快捷键 1/2/3）进入血战实战。';
+    dom.phaseDesc.textContent = state.swapSummary ? `${state.swapSummary}。${baseDesc}` : baseDesc;
 
     const suitCounts = {
       wan: state.hands[0].filter((t) => t.suit === 'wan').length,
@@ -1482,14 +1564,16 @@ function renderPhaseUI() {
 
       const actions = [];
       const selfAvail = getAvailableSelfActions();
+      const totalSelfKongs = selfAvail.concealedKongs.length + selfAvail.addKongs.length;
+      const kongHotkey = totalSelfKongs === 1 ? '<kbd class="hotkey-hint">K</kbd>' : '';
       if (selfAvail.hu) {
-        actions.push(`<button type="button" class="claim-btn claim-hu" data-self-action="hu">自摸胡！（${selfAvail.hu.patterns.join('·')} ${selfAvail.hu.multiplier}倍）</button>`);
+        actions.push(`<button type="button" class="claim-btn claim-hu" data-self-action="hu">自摸胡！（${selfAvail.hu.patterns.join('·')} ${selfAvail.hu.multiplier}倍）<kbd class="hotkey-hint">H</kbd></button>`);
       }
       for (const code of selfAvail.concealedKongs) {
-        actions.push(`<button type="button" class="claim-btn claim-kong" data-self-action="concealed_kong" data-code="${code}">暗杠 ${tileShortLabel(code)}</button>`);
+        actions.push(`<button type="button" class="claim-btn claim-kong" data-self-action="concealed_kong" data-code="${code}">暗杠 ${tileShortLabel(code)}${kongHotkey}</button>`);
       }
       for (const code of selfAvail.addKongs) {
-        actions.push(`<button type="button" class="claim-btn claim-kong" data-self-action="add_kong" data-code="${code}">补杠 ${tileShortLabel(code)}</button>`);
+        actions.push(`<button type="button" class="claim-btn claim-kong" data-self-action="add_kong" data-code="${code}">补杠 ${tileShortLabel(code)}${kongHotkey}</button>`);
       }
 
       dom.actionBar.innerHTML = actions.join('');
@@ -1512,15 +1596,15 @@ function renderPhaseUI() {
     const btns = [];
     if (options.hu) {
       const huPrefix = isQiangGang ? '抢杠胡！' : '胡！';
-      btns.push(`<button type="button" class="claim-btn claim-hu" data-claim="hu">${huPrefix}（${options.hu.patterns.join('·')} ${options.hu.multiplier}倍）</button>`);
+      btns.push(`<button type="button" class="claim-btn claim-hu" data-claim="hu">${huPrefix}（${options.hu.patterns.join('·')} ${options.hu.multiplier}倍）<kbd class="hotkey-hint">H</kbd></button>`);
     }
     if (options.kong) {
-      btns.push(`<button type="button" class="claim-btn claim-kong" data-claim="kong">明杠 ${tileShortLabel(tile)}</button>`);
+      btns.push(`<button type="button" class="claim-btn claim-kong" data-claim="kong">明杠 ${tileShortLabel(tile)}<kbd class="hotkey-hint">K</kbd></button>`);
     }
     if (options.pong) {
-      btns.push(`<button type="button" class="claim-btn claim-pong" data-claim="pong">碰 ${tileShortLabel(tile)}</button>`);
+      btns.push(`<button type="button" class="claim-btn claim-pong" data-claim="pong">碰 ${tileShortLabel(tile)}<kbd class="hotkey-hint">P</kbd></button>`);
     }
-    btns.push(`<button type="button" class="claim-btn claim-pass" data-claim="pass">过</button>`);
+    btns.push(`<button type="button" class="claim-btn claim-pass" data-claim="pass">过<kbd class="hotkey-hint">Esc</kbd></button>`);
     dom.actionBar.innerHTML = btns.join('');
     for (const btn of dom.actionBar.querySelectorAll('[data-claim]')) {
       btn.addEventListener('click', () => handlePlayerClaim(btn.dataset.claim));
@@ -1597,6 +1681,8 @@ function buildLiveSessionSignature() {
     state.voidSuits.join(','),
     state.huRecords.length,
     state.swapDone ? 1 : 0,
+    state.swapReceivedIds.join(','),
+    state.scoreLedger.length,
     state.drawnTileId || '',
     state.pendingKongDraw ? 1 : 0,
     state.lastActionWasKong ? 1 : 0,
@@ -1685,6 +1771,7 @@ function startNewRound(customSeedStr = '') {
   state.forkMeta = null;
   state.swapDone = false;
   state.swapSelectedIds = [];
+  state.swapReceivedIds = [];
   state.swapSummary = null;
 
   const { seedStr, seedInt } = normalizeSeed(customSeedStr);
@@ -1713,6 +1800,7 @@ function startNewRound(customSeedStr = '') {
   state.voidSuits = [null, null, null, null];
   state.huRecords = [];
   state.kongPayouts = [];
+  state.scoreLedger = [];
   state.roundStartScores = [...state.scores];
   state.turnSeat = state.dealerSeat;
   state.turnCount = 0;
@@ -2082,6 +2170,7 @@ function handleConfirmSwapThree() {
   state.hands = result.nextHands;
   state.swapDone = true;
   state.swapSelectedIds = [];
+  state.swapReceivedIds = result.receivedBySeat[0].map((t) => t.id);
   const givenText = result.givenBySeat[0].map(tileShortLabel).join('、');
   const receivedText = result.receivedBySeat[0].map(tileShortLabel).join('、');
   state.swapSummary = `${dir.short}换牌：送出 ${givenText} → 收到 ${receivedText}`;
@@ -2248,6 +2337,7 @@ function finishPlayerDraw(tile, beforeSnap, fromTail = false) {
 function handlePlayerPickVoid(suit) {
   if (state.phase !== 'SORT_AND_VOID') return;
   stopSortTimer();
+  state.swapReceivedIds = [];
 
   const beforeSnap = createBoardSnapshot(state);
   const styleProfile = getActiveStyleProfile();
@@ -2476,6 +2566,7 @@ function handleSelfAction(action, code) {
       }
     }
     recordKongPayout(state.kongPayouts, 0, 'concealed', transfers);
+    appendScoreLedgerEntry(state.scoreLedger, `自己暗杠【${tileShortLabel(code)}】下雨`, deltas);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     showTableCallout('暗杠下雨！', 'kong');
@@ -2558,6 +2649,7 @@ function handleSelfAction(action, code) {
       }
     }
     recordKongPayout(state.kongPayouts, 0, 'add', transfers);
+    appendScoreLedgerEntry(state.scoreLedger, `自己补杠【${tileShortLabel(code)}】刮风`, deltas);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     sound.vibrate?.([15, 25, 15]);
@@ -2692,6 +2784,7 @@ function completeAiAddKong(seat, kongCode, tile, beforeSnap = null) {
     }
   }
   recordKongPayout(state.kongPayouts, seat, 'add', transfers);
+  appendScoreLedgerEntry(state.scoreLedger, `${SEATS[seat].short}补杠【${tileShortLabel(kongCode)}】刮风`, deltas);
   showScoreDeltas(deltas);
   showTableCallout(`${SEATS[seat].short} 刮风！`, 'kong');
   showToast(`${SEATS[seat].label} 补杠刮风`, 'info', 1600);
@@ -2851,6 +2944,7 @@ function handlePlayerClaim(claimType) {
     const deltas = [0, 0, 0, 0];
     deltas[discardSeat] = -2;
     deltas[0] = 2;
+    appendScoreLedgerEntry(state.scoreLedger, `自己明杠【${tileShortLabel(tile)}】刮风`, deltas);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     showTableCallout('明杠刮风！', 'kong');
@@ -2938,6 +3032,7 @@ function executeAiMingKong(seat, discardSeat, tile) {
     const deltas = [0, 0, 0, 0];
     deltas[discardSeat] = -2;
     deltas[seat] = 2;
+    appendScoreLedgerEntry(state.scoreLedger, `${SEATS[seat].short}明杠【${tileShortLabel(tile)}】刮风`, deltas);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     showTableCallout(`${SEATS[seat].short} 明杠！`, 'kong');
@@ -2991,6 +3086,12 @@ function recordHu(winnerSeat, fromSeat, tile, winRes, customStep = null) {
     deltas[fromSeat] -= base;
     deltas[winnerSeat] += base;
   }
+  const huKind = winnerSeat === fromSeat ? '自摸' : `${SEATS[fromSeat].short}点炮`;
+  appendScoreLedgerEntry(
+    state.scoreLedger,
+    `${SEATS[winnerSeat].short}${huKind}（${winRes.patterns.join('·')} ${base}倍）`,
+    deltas,
+  );
   showScoreDeltas(deltas);
 
   if (winnerSeat === 0) {
@@ -3056,17 +3157,26 @@ function recordMultiplePointHu(
     }
   }
 
+  const huKindLabel = isQiangGang ? '抢杠胡' : '接炮胡';
+  appendScoreLedgerEntry(
+    state.scoreLedger,
+    orderedWinners.length > 1
+      ? `${SEATS[fromSeat].short}点炮一炮多响：${names.join(' / ')}`
+      : `${names[0]} ${huKindLabel}（${SEATS[fromSeat].short}放炮）`,
+    deltas,
+  );
+
   let callTransferNote = '';
   if (state.callTransfer && !isQiangGang && isGangShangPao) {
     const ct = applyCallTransfer(state.scores, state.kongPayouts, fromSeat, orderedWinners);
     if (ct) {
       for (let s = 0; s < 4; s++) deltas[s] += ct.deltas[s];
+      appendScoreLedgerEntry(state.scoreLedger, ct.summaryLine, ct.deltas);
       callTransferNote = ` · ${ct.summaryLine}`;
     }
   }
 
   showScoreDeltas(deltas);
-  const huKindLabel = isQiangGang ? '抢杠胡' : '接炮胡';
   recordTrajectoryStep({
     type: customStep?.stepType || 'HU',
     actorSeat: customStep ? 0 : orderedWinners[0].seat,
@@ -3184,6 +3294,7 @@ function runAiDrawTurn(seat, fromTail = false) {
               }
             }
             recordKongPayout(state.kongPayouts, seat, 'concealed', transfers);
+            appendScoreLedgerEntry(state.scoreLedger, `${SEATS[seat].short}暗杠【${tileShortLabel(kong.code)}】下雨`, deltas);
             showScoreDeltas(deltas);
             showTableCallout(`${SEATS[seat].short} 下雨！`, 'kong');
             showToast(`${SEATS[seat].label} 暗杠下雨`, 'info', 1600);
@@ -3298,14 +3409,19 @@ function finishRoundByExhaustion() {
   for (const s of unhuSeats) {
     const st = statusBySeat.get(s);
     if (st.isHuaZhu) {
+      const hzDeltas = [0, 0, 0, 0];
       for (const other of unhuSeats) {
         if (other === s || statusBySeat.get(other).isHuaZhu) continue;
         state.scores[s] -= 16;
         state.scores[other] += 16;
         auditDeltas[s] -= 16;
         auditDeltas[other] += 16;
+        hzDeltas[s] -= 16;
+        hzDeltas[other] += 16;
       }
-      auditLines.push(`${SEATS[s].label} 查出花猪（未打完缺门，赔未花猪各 16 分）`);
+      const line = `${SEATS[s].label} 查出花猪（未打完缺门，赔未花猪各 16 分）`;
+      auditLines.push(line);
+      appendScoreLedgerEntry(state.scoreLedger, `${SEATS[s].short}查出花猪赔付`, hzDeltas);
     } else if (!st.hasWait) {
       for (const other of unhuSeats) {
         const ost = statusBySeat.get(other);
@@ -3314,7 +3430,11 @@ function finishRoundByExhaustion() {
           state.scores[other] += ost.maxMult;
           auditDeltas[s] -= ost.maxMult;
           auditDeltas[other] += ost.maxMult;
+          const djDeltas = [0, 0, 0, 0];
+          djDeltas[s] -= ost.maxMult;
+          djDeltas[other] += ost.maxMult;
           auditLines.push(`${SEATS[s].label} 未听牌被查大叫，赔 ${SEATS[other].short} ${ost.maxMult} 分`);
+          appendScoreLedgerEntry(state.scoreLedger, `${SEATS[s].short}查大叫赔${SEATS[other].short}`, djDeltas);
         }
       }
     }
@@ -3323,6 +3443,7 @@ function finishRoundByExhaustion() {
     const tr = applyTaxRefund(state.scores, state.kongPayouts, statusBySeat);
     for (let s = 0; s < 4; s++) auditDeltas[s] += tr.deltas[s];
     auditLines.push(...tr.lines);
+    appendScoreLedgerEntry(state.scoreLedger, '流局未听牌退税（原路退还杠钱）', tr.deltas);
   }
   showScoreDeltas(auditDeltas);
 
@@ -3440,6 +3561,32 @@ function finishFullRound(headline, auditLines = []) {
           </div>
         </div>`;
 
+  const fmtDeltaCell = (delta) => {
+    if (delta > 0) return `<span class="delta-pos">+${delta}</span>`;
+    if (delta < 0) return `<span class="delta-neg">${delta}</span>`;
+    return `<span class="delta-zero">0</span>`;
+  };
+  const selfNet = state.scores[0] - state.roundStartScores[0];
+  const selfNetSummary = selfNet > 0 ? `+${selfNet}分` : `${selfNet}分`;
+  const ledgerHtml = state.scoreLedger.length
+    ? `<details class="score-ledger-details">
+        <summary>本局收支流水（共 ${state.scoreLedger.length} 笔 · 自己 ${selfNetSummary}）</summary>
+        <div class="score-ledger-content">
+          <table class="result-table score-ledger-table">
+            <thead><tr><th>事件</th><th>南</th><th>东</th><th>北</th><th>西</th></tr></thead>
+            <tbody>
+              ${state.scoreLedger
+                .map(
+                  (item) =>
+                    `<tr><td>${escapeHtml(item.reason)}</td>${item.deltas.map((d) => `<td>${fmtDeltaCell(d)}</td>`).join('')}</tr>`,
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </details>`
+    : '';
+
   dom.roundEndTitle.textContent = headline;
   dom.roundEndBody.innerHTML = `
     ${evalBanner}
@@ -3450,11 +3597,15 @@ function finishFullRound(headline, auditLines = []) {
     </table>
     ${auditHtml}
     <table class="result-table">
-      <thead><tr><th>座位</th><th>定缺</th><th>当前积分</th></tr></thead>
+      <thead><tr><th>座位</th><th>定缺</th><th>本局盈亏</th><th>当前积分</th></tr></thead>
       <tbody>
-        ${SEATS.map((s) => `<tr><td>${s.label}</td><td>${state.voidSuits[s.index] ? `缺${SUIT_META[state.voidSuits[s.index]].name}` : '-'}</td><td><strong>${state.scores[s.index]}分</strong></td></tr>`).join('')}
+        ${SEATS.map((s) => {
+          const delta = state.scores[s.index] - state.roundStartScores[s.index];
+          return `<tr><td>${s.label}</td><td>${state.voidSuits[s.index] ? `缺${SUIT_META[state.voidSuits[s.index]].name}` : '-'}</td><td>${fmtDeltaCell(delta)}</td><td><strong>${state.scores[s.index]}分</strong></td></tr>`;
+        }).join('')}
       </tbody>
     </table>
+    ${ledgerHtml}
   `;
 
   if (!dom.roundEndDialog.open) dom.roundEndDialog.showModal();
@@ -3548,6 +3699,8 @@ function loadForkIntoLiveTable(episode, stepIndex, altAction = null) {
   state.taxRefund = typeof snap.taxRefund === 'boolean' ? snap.taxRefund : state.taxRefund;
   state.callTransfer = typeof snap.callTransfer === 'boolean' ? snap.callTransfer : state.callTransfer;
   state.kongPayouts = Array.isArray(snap.kongPayouts) ? JSON.parse(JSON.stringify(snap.kongPayouts)) : [];
+  state.scoreLedger = [];
+  state.swapReceivedIds = [];
   state.wallStacks = fork.wallStacks;
   state.wallState = fork.wallState;
   state.dice = snap.dice ? { ...snap.dice } : { d1: 1, d2: 1 };
@@ -3671,7 +3824,9 @@ function resumeSavedLiveSession(session) {
   state.taxRefund = typeof session.taxRefund === 'boolean' ? session.taxRefund : state.taxRefund;
   state.callTransfer = typeof session.callTransfer === 'boolean' ? session.callTransfer : state.callTransfer;
   state.kongPayouts = Array.isArray(session.kongPayouts) ? JSON.parse(JSON.stringify(session.kongPayouts)) : [];
+  state.scoreLedger = Array.isArray(session.scoreLedger) ? JSON.parse(JSON.stringify(session.scoreLedger)) : [];
   state.swapSelectedIds = [];
+  state.swapReceivedIds = Array.isArray(session.swapReceivedIds) ? [...session.swapReceivedIds] : [];
   state.swapSummary = session.swapSummary || null;
 
   state.scores = [...session.scores];
@@ -3922,6 +4077,7 @@ function bindGlobalEvents() {
   dom.settingTaxRefund?.addEventListener('change', (e) => {
     state.taxRefund = e.target.value === 'on';
     saveSettings(state.countRule, state.dealerRule);
+    syncTableModeUI();
     showToast(
       state.taxRefund ? '已开启「流局退税」（流局未听牌/花猪退还本局杠钱）' : '已关闭「流局退税」',
       'info',
@@ -3932,8 +4088,31 @@ function bindGlobalEvents() {
   dom.settingCallTransfer?.addEventListener('change', (e) => {
     state.callTransfer = e.target.value === 'on';
     saveSettings(state.countRule, state.dealerRule);
+    syncTableModeUI();
     showToast(
       state.callTransfer ? '已开启「呼叫转移」（杠上炮转出刚收杠钱给胡家）' : '已关闭「呼叫转移」',
+      'info',
+      2000,
+    );
+  });
+
+  dom.btnMobileTaxRefund?.addEventListener('click', () => {
+    state.taxRefund = !state.taxRefund;
+    saveSettings(state.countRule, state.dealerRule);
+    syncTableModeUI();
+    showToast(
+      state.taxRefund ? '已开启「流局退税」（未听牌/花猪退还杠钱）' : '已关闭「流局退税」',
+      'info',
+      2000,
+    );
+  });
+
+  dom.btnMobileCallTransfer?.addEventListener('click', () => {
+    state.callTransfer = !state.callTransfer;
+    saveSettings(state.countRule, state.dealerRule);
+    syncTableModeUI();
+    showToast(
+      state.callTransfer ? '已开启「呼叫转移」（杠上炮转出杠钱）' : '已关闭「呼叫转移」',
       'info',
       2000,
     );
@@ -4245,6 +4424,48 @@ function bindGlobalEvents() {
     } else if (state.phase === 'SORT_AND_VOID' && !handController.kbGrab && ['1', '2', '3'].includes(key)) {
       e.preventDefault();
       handlePlayerPickVoid(SUITS[Number(key) - 1]);
+    } else if (state.phase === 'SWAP_THREE') {
+      if (key === 's') {
+        e.preventDefault();
+        handleAutoPickSwapThree();
+      } else if (e.key === 'Enter' && state.swapSelectedIds.length === 3 && tag !== 'BUTTON') {
+        e.preventDefault();
+        handleConfirmSwapThree();
+      }
+    } else if (state.phase === 'CLAIM_PROMPT' && state.pendingClaim) {
+      const opts = state.pendingClaim.options || {};
+      if (key === 'h' && opts.hu) {
+        e.preventDefault();
+        handlePlayerClaim('hu');
+      } else if (key === 'k' && opts.kong) {
+        e.preventDefault();
+        handlePlayerClaim('kong');
+      } else if (key === 'p' && opts.pong) {
+        e.preventDefault();
+        handlePlayerClaim('pong');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handlePlayerClaim('pass');
+      }
+    } else if (state.phase === 'PLAY_DISCARD' && state.turnSeat === 0 && !handController.kbGrab) {
+      if (key === 'h') {
+        const selfAvail = getAvailableSelfActions();
+        if (selfAvail.hu) {
+          e.preventDefault();
+          handleSelfAction('hu');
+        }
+      } else if (key === 'k') {
+        const selfAvail = getAvailableSelfActions();
+        const totalKongs = selfAvail.concealedKongs.length + selfAvail.addKongs.length;
+        if (totalKongs === 1) {
+          e.preventDefault();
+          if (selfAvail.concealedKongs.length === 1) {
+            handleSelfAction('concealed_kong', selfAvail.concealedKongs[0]);
+          } else {
+            handleSelfAction('add_kong', selfAvail.addKongs[0]);
+          }
+        }
+      }
     }
   });
 
