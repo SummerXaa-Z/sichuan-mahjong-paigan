@@ -205,6 +205,7 @@ function buildEffectiveVisibleCounts(visibleCounts, handTiles, melds, rivers, op
 
 // ---------- 记忆化单花色面子/搭子最优拆分引擎 ----------
 
+export const MAX_SHANTEN_CACHE_SIZE = 20000;
 const TAATSU_CACHE = new Map();
 const SUIT_SOLVE_CACHE = new Map();
 
@@ -266,6 +267,7 @@ function maxTaatsuInSuit(arr) {
     arr[i]++;
   }
 
+  if (TAATSU_CACHE.size >= MAX_SHANTEN_CACHE_SIZE) TAATSU_CACHE.clear();
   TAATSU_CACHE.set(key, best);
   return best;
 }
@@ -317,6 +319,7 @@ function solveSuitTable(arr) {
   };
 
   dfs(1, 0, true);
+  if (SUIT_SOLVE_CACHE.size >= MAX_SHANTEN_CACHE_SIZE) SUIT_SOLVE_CACHE.clear();
   SUIT_SOLVE_CACHE.set(key, result);
   return result;
 }

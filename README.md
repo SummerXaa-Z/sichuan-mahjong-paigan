@@ -50,7 +50,7 @@ python3 -m http.server 4173 --bind 0.0.0.0
 node --test tests/*.test.mjs
 ```
 
-当前共 7 组、44 项自动化测试：
+当前共 7 组、46 项自动化测试：
 
 - `tests/rules.test.mjs`：108 张牌库、2–12 点开门、54 墩牌墙与跳牌、四川血战番型、手牌整洁度测试。
 - `tests/eval-and-replay.test.mjs`：5 张同牌幻影防线、缺门向听单调性、牌风分岔、6 道残局守恒、反事实确定性与错题本测试。

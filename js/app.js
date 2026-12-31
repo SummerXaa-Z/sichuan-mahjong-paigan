@@ -73,7 +73,12 @@ import {
   loadEpisodeHistory,
   buildForkState,
 } from './replay.js';
-import { captureMistakesFromEpisode, loadMistakes, countUnmasteredMistakes } from './mistake-bank.js';
+import {
+  captureMistakesFromEpisode,
+  loadMistakes,
+  countUnmasteredMistakes,
+  getCuratedScenarios,
+} from './mistake-bank.js';
 import {
   detectMobileViewport,
   normalizeTablePrefs,
@@ -460,12 +465,21 @@ function showToast(msg, variant = 'info', duration = 2600) {
   }, duration);
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 let calloutTimer = null;
 function showTableCallout(text, kind = 'hu') {
   if (!dom.tableCallout) return;
   clearTimeout(calloutTimer);
   dom.tableCallout.className = `table-callout is-${kind}`;
-  dom.tableCallout.innerHTML = `<span class="table-callout-badge">${text}</span>`;
+  dom.tableCallout.innerHTML = `<span class="table-callout-badge">${escapeHtml(text)}</span>`;
   dom.tableCallout.hidden = false;
   calloutTimer = setTimeout(() => {
     dom.tableCallout.hidden = true;
@@ -805,22 +819,24 @@ function shiftSelectedTile(delta) {
   if (!res.moved) return;
   const keepId = state.selectedTileId;
   state.hands[0] = res.tiles;
-  if (state.drawnTileId && state.hands[0][state.hands[0].length - 1]?.id !== state.drawnTileId) {
-    state.drawnTileId = null;
-  }
   state.roundMetrics.reorderActions++;
   sound.playReorderSnap();
   renderPlayerHand();
   handController.setSelected(keepId);
+  persistLiveSessionIfActive();
 }
 
 function handleManualAutoSortClick() {
   if (state.hands[0].length <= 1) return;
-  const keepDrawn = state.phase === 'PLAY_DISCARD' ? state.drawnTileId : null;
+  const isDrawnAtRightEnd =
+    state.phase === 'PLAY_DISCARD' &&
+    Boolean(state.drawnTileId) &&
+    state.hands[0][state.hands[0].length - 1]?.id === state.drawnTileId;
+  const keepDrawn = isDrawnAtRightEnd ? state.drawnTileId : null;
   state.hands[0] = sortHandSichuan(state.hands[0], state.voidSuits[0], { keepDrawnTileId: keepDrawn });
-  if (!keepDrawn) state.drawnTileId = null;
   sound.playReorderSnap();
   renderPlayerHand();
+  persistLiveSessionIfActive();
   showToast('已按花色理顺（缺门归右）', 'info', 1400);
 }
 
@@ -841,6 +857,19 @@ function updateMistakeBadge() {
   }
 }
 
+function resolveForkSourceEpisode(forkMeta) {
+  if (!forkMeta) return null;
+  if (forkMeta.sourceEpisode && Array.isArray(forkMeta.sourceEpisode.steps)) {
+    return forkMeta.sourceEpisode;
+  }
+  const sourceId = typeof forkMeta.sourceEpisodeId === 'string' ? forkMeta.sourceEpisodeId : '';
+  if (!sourceId) return null;
+  const fromHistory = loadEpisodeHistory().find((ep) => ep && ep.id === sourceId);
+  if (fromHistory) return fromHistory;
+  const fromCurated = getCuratedScenarios().find((sc) => sc?.episode?.id === sourceId)?.episode || null;
+  return fromCurated;
+}
+
 function updateForkBanner() {
   if (!dom.forkBanner) return;
   if (!state.forkMeta) {
@@ -849,13 +878,14 @@ function updateForkBanner() {
     return;
   }
   const altText = state.forkMeta.appliedAltAction?.label
-    ? ` · 已按「${state.forkMeta.appliedAltAction.label}」切入`
+    ? ` · 已按「${escapeHtml(state.forkMeta.appliedAltAction.label)}」切入`
     : ' · 原位重打';
+  const stepNo = Number.isInteger(state.forkMeta.forkedFromStep) ? state.forkMeta.forkedFromStep + 1 : 1;
   dom.forkBanner.hidden = false;
   dom.forkBanner.innerHTML = `
     <div class="fork-banner-main">
       <span class="fork-badge">平行宇宙接管中</span>
-      <span>源自牌局 <strong>${state.forkMeta.sourceSeedStr}</strong> 第 ${state.forkMeta.forkedFromStep + 1} 步${altText}</span>
+      <span>源自牌局 <strong>${escapeHtml(state.forkMeta.sourceSeedStr)}</strong> 第 ${stepNo} 步${altText}</span>
     </div>
     <div class="fork-banner-actions">
       <button type="button" class="ghost-btn" id="btn-back-to-source-review">返回原复盘</button>
@@ -863,8 +893,12 @@ function updateForkBanner() {
     </div>
   `;
   document.getElementById('btn-back-to-source-review')?.addEventListener('click', () => {
-    if (state.forkMeta?.sourceEpisode) {
-      reviewUI.openEpisode(state.forkMeta.sourceEpisode, state.forkMeta.forkedFromStep, 'whatif');
+    const sourceEpisode = resolveForkSourceEpisode(state.forkMeta);
+    if (sourceEpisode) {
+      state.forkMeta.sourceEpisode = sourceEpisode;
+      reviewUI.openEpisode(sourceEpisode, state.forkMeta.forkedFromStep, 'whatif');
+    } else {
+      showToast('原牌局未存入历史档案或已被清空，无法返回原复盘', 'info', 2400);
     }
   });
   document.getElementById('btn-exit-fork')?.addEventListener('click', () => {
@@ -909,14 +943,14 @@ const handController = new HandReorderController({
   onReorder: (orderedIds) => {
     const byId = new Map(state.hands[0].map((t) => [t.id, t]));
     state.hands[0] = orderedIds.map((id) => byId.get(id)).filter(Boolean);
-    if (state.drawnTileId && orderedIds[orderedIds.length - 1] !== state.drawnTileId) {
-      state.drawnTileId = null;
-      for (const el of dom.playerHand.querySelectorAll('.hand-tile.is-drawn-gap')) {
-        el.classList.remove('is-drawn-gap');
-      }
+    const lastId = orderedIds[orderedIds.length - 1];
+    for (const el of dom.playerHand.querySelectorAll('.hand-tile')) {
+      const showGap = Boolean(state.drawnTileId) && el.dataset.tileId === state.drawnTileId && el.dataset.tileId === lastId;
+      el.classList.toggle('is-drawn-gap', showGap);
     }
     state.roundMetrics.reorderActions++;
     updateTidinessDisplay();
+    persistLiveSessionIfActive();
   },
   onSelectChange: (tileId) => {
     state.selectedTileId = tileId;
@@ -3280,14 +3314,14 @@ function finishFullRound(headline, auditLines = []) {
     : `<tr><td colspan="4">本局无人胡牌</td></tr>`;
 
   const auditHtml = auditLines.length
-    ? `<div class="rule-block"><h2>流局查叫与查花猪</h2><ul class="formula-list">${auditLines.map((l) => `<li>${l}</li>`).join('')}</ul></div>`
+    ? `<div class="rule-block"><h2>流局查叫与查花猪</h2><ul class="formula-list">${auditLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>`
     : '';
 
   const evalBanner = evalSummary
     ? `<div class="rule-block">
-        <h2>牌技综合评测（${getActiveStyleProfile().shortName}）</h2>
-        <p><strong>${evalSummary.overallGrade} 级 · ${evalSummary.overallScore} 分</strong> · 最优一致率 ${evalSummary.top1MatchRate}% · 关键失误 ${evalSummary.mistakeCount} 手${captured?.addedCount ? `（已自动收入 ${captured.addedCount} 题进错题本）` : ''}</p>
-        <p style="margin-top:4px;color:#b6c8bf">${evalSummary.verdict || ''}</p>
+        <h2>牌技综合评测（${escapeHtml(getActiveStyleProfile().shortName)}）</h2>
+        <p><strong>${escapeHtml(evalSummary.overallGrade)} 级 · ${evalSummary.overallScore} 分</strong> · 最优一致率 ${evalSummary.top1MatchRate}% · 关键失误 ${evalSummary.mistakeCount} 手${captured?.addedCount ? `（已自动收入 ${captured.addedCount} 题进错题本）` : ''}</p>
+        <p style="margin-top:4px;color:#b6c8bf">${escapeHtml(evalSummary.verdict || '')}</p>
       </div>`
     : '';
 
@@ -3375,7 +3409,7 @@ function openDrillSummaryModal(tidiness, voidEval) {
       </div>
     </div>
     <p class="phase-desc" style="text-align:left">
-      ${voidEval?.coachingTip || ''}
+      ${escapeHtml(voidEval?.coachingTip || '')}
     </p>
     <p class="phase-desc" style="text-align:left">
       整洁度：<strong>${tidiness.score} 分</strong>（花色分段 ${tidiness.suitRuns} / 理想 ${tidiness.idealRuns}） ·
@@ -3460,6 +3494,7 @@ function loadForkIntoLiveTable(episode, stepIndex, altAction = null) {
 
   state.forkMeta = {
     sourceEpisode: episode,
+    sourceEpisodeId: episode.id || null,
     sourceSeedStr: baseSeed,
     forkedFromStep: stepIndex,
     appliedAltAction: altAction,
@@ -3646,7 +3681,7 @@ function openStatsModal() {
     </div>
     <div class="rule-block">
       <h2>已学习的个人牌风画像</h2>
-      <p><strong>${profile.name}</strong>（已观测 ${h.sampleCount} 次关键取舍 · 大牌倾向 ${h.bigHandAffinity}% · 防守避炮 ${h.safetyAffinity}% · 鸣牌积极度 ${h.callAffinity}%）</p>
+      <p><strong>${escapeHtml(profile.name)}</strong>（已观测 ${h.sampleCount} 次关键取舍 · 大牌倾向 ${h.bigHandAffinity}% · 防守避炮 ${h.safetyAffinity}% · 鸣牌积极度 ${h.callAffinity}%）</p>
     </div>
     <p class="phase-desc" style="text-align:left">所有记录仅存于本机浏览器 localStorage，累计开局 ${s.roundsStarted} 次。</p>
   `;
@@ -4099,6 +4134,30 @@ function bindGlobalEvents() {
       handlePlayerPickVoid(SUITS[Number(key) - 1]);
     }
   });
+
+  // 手机切后台/页面卸载兜底存档，切回前台时尝试恢复 iOS 音频上下文
+  window.addEventListener('pagehide', () => {
+    persistLiveSessionIfActive();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      persistLiveSessionIfActive();
+    } else if (!sound.muted) {
+      sound.unlock?.();
+    }
+  });
+
+  // 横竖屏切换或窗口缩放时同步视口敏感控件（不覆盖用户手动切换的桌务模式）
+  let resizeRafTimer = 0;
+  const onViewportChange = () => {
+    clearTimeout(resizeRafTimer);
+    resizeRafTimer = setTimeout(() => {
+      syncTableModeUI();
+      renderTouchTileBar();
+    }, 120);
+  };
+  window.addEventListener('resize', onViewportChange, { passive: true });
+  window.addEventListener('orientationchange', onViewportChange, { passive: true });
 }
 
 // ---------- 启动 ----------

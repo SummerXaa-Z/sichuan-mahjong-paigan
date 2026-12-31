@@ -17,6 +17,8 @@ import {
   loadLiveSession,
 } from '../js/live-session.js';
 import { getCuratedScenarios } from '../js/mistake-bank.js';
+import { ReviewStudioUI } from '../js/review-ui.js';
+import * as evaluator from '../js/evaluator.js';
 
 function createTileFactory() {
   const used = new Map();
@@ -471,3 +473,42 @@ test('残局标题与教练文案口径自洽（明杠刮风、无虚构过水�
   });
   assert.ok(!ev.coachingTip.includes('过水不胡'), `Coaching tip should match actual engine rules: ${ev.coachingTip}`);
 });
+
+test('ReviewStudioUI 在页面已加载 review.css 时跳过重复注入 38KB 兜底样式，未加载时仍兜底注入', () => {
+  const prevDoc = globalThis.document;
+  const runWithExternalLink = (hasLink) => {
+    const appended = [];
+    globalThis.document = {
+      head: { appendChild: (el) => appended.push(el) },
+      getElementById: () => null,
+      querySelector: (sel) => (hasLink && sel.includes('review.css') ? { href: './review.css' } : null),
+      styleSheets: [],
+      createElement: (tag) => ({ tag, id: '', textContent: '' }),
+    };
+    new ReviewStudioUI({ dialogEl: null });
+    return appended;
+  };
+  try {
+    const withExternal = runWithExternalLink(true);
+    assert.equal(withExternal.length, 0, 'Should skip injecting fallback style when review.css is already linked');
+    const withoutExternal = runWithExternalLink(false);
+    assert.equal(withoutExternal.length, 1, 'Should still inject fallback style when standalone without review.css');
+    assert.equal(withoutExternal[0].id, 'review-studio-fallback-styles');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('evaluator 向听缓存具备有界上限常量且高并发求值结果稳定', () => {
+  assert.ok(
+    Number.isInteger(evaluator.MAX_SHANTEN_CACHE_SIZE) && evaluator.MAX_SHANTEN_CACHE_SIZE > 0,
+    'evaluator.MAX_SHANTEN_CACHE_SIZE should be exported as a positive integer bound',
+  );
+  const f = createTileFactory();
+  const hand = f.parse('123w 456w 789t 23t 55t');
+  const s1 = evaluator.computeShanten(hand, [], 'tong');
+  const s2 = evaluator.computeShanten(hand, [], 'tong');
+  assert.deepEqual(s1, s2);
+  assert.equal(s1.shanten, 0);
+});
+

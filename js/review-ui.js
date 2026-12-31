@@ -2234,9 +2234,31 @@ function renderHabitProfileCardHtml(styleState, activeProfile) {
 
 // ---------- 低优先级兜底样式（位于 @layer，便于 review.css 无缝覆盖） ----------
 
+function hasExternalReviewStylesheet() {
+  if (typeof document === 'undefined') return false;
+  try {
+    if (typeof document.querySelector === 'function') {
+      if (document.querySelector('link[rel~="stylesheet"][href*="review.css"]')) {
+        return true;
+      }
+    }
+    if (document.styleSheets) {
+      for (const sheet of Array.from(document.styleSheets)) {
+        if (typeof sheet?.href === 'string' && sheet.href.includes('review.css')) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // 忽略跨域或受限样式表遍历异常
+  }
+  return false;
+}
+
 function ensureStudioStyles() {
   if (typeof document === 'undefined') return;
   if (document.getElementById(STYLE_ELEMENT_ID)) return;
+  if (hasExternalReviewStylesheet()) return;
   const style = document.createElement('style');
   style.id = STYLE_ELEMENT_ID;
   style.textContent = `
