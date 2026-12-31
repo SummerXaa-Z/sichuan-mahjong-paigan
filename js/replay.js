@@ -29,6 +29,9 @@ import {
   sortWinnersBySeatOrder,
   findQiangGangWinners,
   resolveZimoWinTile,
+  recordKongPayout,
+  applyCallTransfer,
+  applyTaxRefund,
 } from './rules.js';
 import {
   chooseAiVoidSuit,
@@ -42,12 +45,19 @@ import { createRng } from './rng.js';
 import {
   computeShanten,
   analyzeDiscardCandidates,
+  evaluateSwapThreeDecision,
   evaluateDiscardDecision,
   evaluateVoidDecision,
   evaluateClaimDecision,
   evaluateSelfActionDecision,
   summarizeEpisodeEval,
 } from './evaluator.js';
+import {
+  chooseAiSwapThree,
+  executeSwapThree,
+  evaluateSwapSuitChoices,
+  pickSwapDirection,
+} from './swap-three.js';
 import { resolveStyleProfile } from './style-profile.js';
 
 const EPISODE_HISTORY_KEY = 'mahjong-paigan-episodes-v1';
@@ -55,7 +65,7 @@ const MAX_HISTORY_EPISODES = 10;
 const FULL_SNAPSHOT_KEEP = 5;
 const MAX_SIM_LOOP_STEPS = 260;
 
-const BRANCHABLE_STEP_TYPES = new Set(['PICK_VOID', 'DISCARD', 'CLAIM', 'SELF_ACTION']);
+const BRANCHABLE_STEP_TYPES = new Set(['SWAP_THREE', 'PICK_VOID', 'DISCARD', 'CLAIM', 'SELF_ACTION']);
 
 // ---------- 本地无耦合深度克隆工具 ----------
 
@@ -381,6 +391,9 @@ export function createBoardSnapshot(gameState) {
     lastActionWasKong: Boolean(gs.lastActionWasKong),
     lastDiscard: cloneLastDiscard(gs.lastDiscard),
     pendingClaim: clonePendingClaim(gs.pendingClaim),
+    taxRefund: Boolean(gs.taxRefund),
+    callTransfer: Boolean(gs.callTransfer),
+    kongPayouts: Array.isArray(gs.kongPayouts) ? deepClonePlain(gs.kongPayouts) : [],
     remainingWall: countRemainingInStacks(wallStacks),
   };
 }
@@ -1272,6 +1285,56 @@ export function getAlternativeActionsForStep(episode, stepIndex, styleProfile = 
   const ev = step.decisionEval || null;
   const activeStyle = normalizeStyleProfile(styleProfile) || normalizeStyleProfile(episode.styleProfile);
 
+  // 0. 四川换三张分叉（各合法花色最优 3 张 + 玩家实选）
+  if (step.type === 'SWAP_THREE') {
+    const hand = sanitizeTiles(before.hands?.[0]);
+    if (hand.length < 3) return [];
+    const actualIds = Array.isArray(ev?.chosenIds) ? ev.chosenIds : [];
+    const actualIdSet = new Set(actualIds);
+    const evalOpts = Array.isArray(ev?.options) ? ev.options : [];
+    const suitChoices = evaluateSwapSuitChoices(hand);
+
+    const byIdsKey = new Map();
+    const pushSwapOpt = (suit, tileIds, tiles, score, reason = '') => {
+      if (!Array.isArray(tileIds) || tileIds.length !== 3) return;
+      const validTiles = tileIds.map((id) => hand.find((t) => t.id === id)).filter(Boolean);
+      if (validTiles.length !== 3) return;
+      const key = tileIds.slice().sort().join(',');
+      if (byIdsKey.has(key)) return;
+      const isActual = actualIds.length === 3 && tileIds.every((id) => actualIdSet.has(id));
+      const names = validTiles.map(tileShortLabel).join('·');
+      byIdsKey.set(key, {
+        id: `swap-${suit}-${validTiles.map((t) => t.rank).join('')}`,
+        type: 'swap_three',
+        suit,
+        tileIds: validTiles.map((t) => t.id),
+        label: `改换：3张${SUIT_META[suit].name}（${names}）`,
+        isActual,
+        evalPreview: {
+          score: Number.isFinite(score) ? score : 80,
+          reason,
+        },
+      });
+    };
+
+    for (const opt of evalOpts) {
+      pushSwapOpt(opt.suit, opt.tileIds, opt.tiles, opt.score, opt.reason || '');
+    }
+    for (const sc of suitChoices) {
+      pushSwapOpt(sc.suit, sc.tileIds, sc.tiles, Math.max(20, Math.min(100, Math.round(60 + sc.rawValue))), '');
+    }
+    if (actualIds.length === 3) {
+      const actualTiles = actualIds.map((id) => hand.find((t) => t.id === id)).filter(Boolean);
+      if (actualTiles.length === 3) {
+        pushSwapOpt(actualTiles[0].suit, actualIds, actualTiles, ev?.score ?? 80, '');
+      }
+    }
+
+    const actions = Array.from(byIdsKey.values());
+    actions.sort((a, b) => (b.evalPreview?.score ?? 0) - (a.evalPreview?.score ?? 0));
+    return actions;
+  }
+
   // 1. 定缺分叉（万 / 条 / 筒）
   if (step.type === 'PICK_VOID') {
     const actualSuit = extractActualVoidSuit(step);
@@ -1605,22 +1668,28 @@ function popTileFromRiver(river, tile) {
 
 function settleConcealedKongPayout(sim, seat) {
   // 暗杠下雨：所有未胡他家各付 2 分
+  const transfers = [];
   for (let s = 0; s < 4; s++) {
     if (s !== seat && !isSeatHu(sim, s)) {
       sim.scores[s] -= 2;
       sim.scores[seat] += 2;
+      transfers.push({ from: s, amount: 2 });
     }
   }
+  recordKongPayout(sim.kongPayouts, seat, 'concealed', transfers);
 }
 
 function settleAddKongPayout(sim, seat) {
   // 补杠刮风：所有未胡他家各付 1 分
+  const transfers = [];
   for (let s = 0; s < 4; s++) {
     if (s !== seat && !isSeatHu(sim, s)) {
       sim.scores[s] -= 1;
       sim.scores[seat] += 1;
+      transfers.push({ from: s, amount: 1 });
     }
   }
+  recordKongPayout(sim.kongPayouts, seat, 'add', transfers);
 }
 
 function settlePointKongPayout(sim, winnerSeat, fromSeat) {
@@ -1628,6 +1697,7 @@ function settlePointKongPayout(sim, winnerSeat, fromSeat) {
   if (fromSeat !== winnerSeat) {
     sim.scores[fromSeat] -= 2;
     sim.scores[winnerSeat] += 2;
+    recordKongPayout(sim.kongPayouts, winnerSeat, 'point', [{ from: fromSeat, amount: 2 }]);
   }
 }
 
@@ -1799,6 +1869,9 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
     lastActionWasKong: snap.lastActionWasKong,
     lastDiscard: snap.lastDiscard,
     pendingClaim: snap.pendingClaim,
+    taxRefund: Boolean(snap.taxRefund),
+    callTransfer: Boolean(snap.callTransfer),
+    kongPayouts: Array.isArray(snap.kongPayouts) ? deepClonePlain(snap.kongPayouts) : [],
     endReason: '',
     headline: '',
   };
@@ -1862,6 +1935,13 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
       }
     }
 
+    if (sim.taxRefund) {
+      const tr = applyTaxRefund(sim.scores, sim.kongPayouts, statusBySeat);
+      for (const line of tr.lines) {
+        pushEvent(sim.turnSeat, 'AUDIT', line);
+      }
+    }
+
     sim.phase = 'ROUND_END';
     sim.endReason = 'exhaustion';
     sim.headline = '牌墙摸空流局（已完成查花猪 / 查大叫）';
@@ -1920,8 +2000,9 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
     return copy;
   }
 
-  function recordPointHu(fromSeat, tile, winners, isQiangGang = false) {
-    winners.forEach(({ seat, winRes }, idx) => {
+  function recordPointHu(fromSeat, tile, winners, isQiangGang = false, isGangShangPao = false) {
+    const orderedWinners = sortWinnersBySeatOrder(fromSeat, winners);
+    orderedWinners.forEach(({ seat, winRes }, idx) => {
       const order = sim.huRecords.length + 1;
       const winTile = cloneWinningTileForWinner(tile, idx, seat);
       sim.huRecords.push({ seat, fromSeat, tile: winTile, winRes: cloneWinRes(winRes), order });
@@ -1931,12 +2012,18 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
         tenpaiTurn = Math.max(1, seat0TurnCount);
       }
     });
+    if (sim.callTransfer && !isQiangGang && isGangShangPao) {
+      const ct = applyCallTransfer(sim.scores, sim.kongPayouts, fromSeat, orderedWinners);
+      if (ct) {
+        pushEvent(ct.recipientSeat, 'CALL_TRANSFER', ct.summaryLine, tile);
+      }
+    }
     const label =
-      winners.length > 1
-        ? `一炮多响！${winners.map((w) => `${SEATS[w.seat].short}(${w.winRes.patterns.join('·')})`).join(' / ')}`
-        : `${SEATS[winners[0].seat].short} ${isQiangGang ? '抢杠胡' : '接炮胡'} ${SEATS[fromSeat].short}！${winners[0].winRes.patterns.join('·')}（${winners[0].winRes.multiplier}倍）`;
-    pushEvent(winners[0].seat, 'HU', label, tile);
-    const lastWinner = winners[winners.length - 1].seat;
+      orderedWinners.length > 1
+        ? `一炮多响！${orderedWinners.map((w) => `${SEATS[w.seat].short}(${w.winRes.patterns.join('·')})`).join(' / ')}`
+        : `${SEATS[orderedWinners[0].seat].short} ${isQiangGang ? '抢杠胡' : '接炮胡'} ${SEATS[fromSeat].short}！${orderedWinners[0].winRes.patterns.join('·')}（${orderedWinners[0].winRes.multiplier}倍）`;
+    pushEvent(orderedWinners[0].seat, 'HU', label, tile);
+    const lastWinner = orderedWinners[orderedWinners.length - 1].seat;
     advanceToNextDraw(lastWinner);
   }
 
@@ -1985,7 +2072,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
       aiHuList.forEach((item, idx) => {
         sim.hands[item.seat].push(cloneWinningTileForWinner(tile, idx, item.seat));
       });
-      recordPointHu(discardSeat, tile, aiHuList);
+      recordPointHu(discardSeat, tile, aiHuList, false, Boolean(wasAfterKong));
       return;
     }
 
@@ -2073,7 +2160,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
       winners.forEach((item, idx) => {
         sim.hands[item.seat].push(cloneWinningTileForWinner(claimedTile, idx, item.seat));
       });
-      recordPointHu(discardSeat, claimedTile, winners, isQiangGang);
+      recordPointHu(discardSeat, claimedTile, winners, isQiangGang, Boolean(wasAfterKong));
       return;
     }
 
@@ -2159,7 +2246,7 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
       liveAiHuList.forEach((item, idx) => {
         sim.hands[item.seat].push(cloneWinningTileForWinner(tile, idx, item.seat));
       });
-      recordPointHu(discardSeat, tile, liveAiHuList);
+      recordPointHu(discardSeat, tile, liveAiHuList, false, Boolean(wasAfterKong));
       return;
     }
 
@@ -2260,7 +2347,27 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
   // ---- 应用强制的 Seat 0 反事实动作 ----
   if (forcedSeat0Action) {
     simTurn++;
-    if (forcedSeat0Action.type === 'pick_void') {
+    if (forcedSeat0Action.type === 'swap_three') {
+      const dir = pickSwapDirection(snap.dice?.d1 || 1, snap.dice?.d2 || 1);
+      const seat0Ids =
+        Array.isArray(forcedSeat0Action.tileIds) && forcedSeat0Action.tileIds.length === 3
+          ? forcedSeat0Action.tileIds
+          : chooseAiSwapThree(sim.hands[0]).tileIds;
+      const selections = [
+        seat0Ids,
+        chooseAiSwapThree(sim.hands[1]).tileIds,
+        chooseAiSwapThree(sim.hands[2]).tileIds,
+        chooseAiSwapThree(sim.hands[3]).tileIds,
+      ];
+      const swapRes = executeSwapThree(sim.hands, selections, dir);
+      sim.hands = swapRes.nextHands;
+      sim.phase = 'SORT_AND_VOID';
+      pushEvent(
+        0,
+        'SWAP_THREE',
+        `南家 改换三张（${dir.short}：${swapRes.givenBySeat[0].map(tileShortLabel).join('·')}）`,
+      );
+    } else if (forcedSeat0Action.type === 'pick_void') {
       const suit = SUITS.includes(forcedSeat0Action.suit) ? forcedSeat0Action.suit : chooseAiVoidSuit(sim.hands[0]);
       sim.voidSuits[0] = suit;
       for (let s = 1; s <= 3; s++) {
@@ -2337,6 +2444,15 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
       sim.endReason = 'blood_battle';
       sim.headline = '血战三家胡牌，本局结束';
       break;
+    }
+
+    if (sim.phase === 'SWAP_THREE') {
+      const dir = pickSwapDirection(snap.dice?.d1 || 1, snap.dice?.d2 || 1);
+      const selections = [0, 1, 2, 3].map((s) => chooseAiSwapThree(sim.hands[s]).tileIds);
+      const swapRes = executeSwapThree(sim.hands, selections, dir);
+      sim.hands = swapRes.nextHands;
+      sim.phase = 'SORT_AND_VOID';
+      continue;
     }
 
     if (sim.phase === 'SORT_AND_VOID') {
@@ -2431,6 +2547,12 @@ export function simulateBranchFromSnapshot(snapshot, forcedSeat0Action = null, o
               sim.melds[seat],
               sim.voidSuits[seat],
               computeVisibleTileCounts(sim, seat),
+              {
+                remainingWall: getRemainingWallCount(sim.wallState),
+                rivers: sim.rivers,
+                opponentMelds: [1, 2, 3].map((off) => sim.melds[(seat + off) % 4]),
+                opponentVoids: [1, 2, 3].map((off) => sim.voidSuits[(seat + off) % 4]),
+              },
             );
 
       const safeIdx = discardIdx >= 0 && discardIdx < sim.hands[seat].length ? discardIdx : 0;
@@ -2586,6 +2708,11 @@ function resolveActualAction(episode, stepIndex) {
   if (found) return deepClonePlain(found);
 
   const step = episode.steps[stepIndex];
+  if (step.type === 'SWAP_THREE') {
+    const ids = Array.isArray(step.decisionEval?.chosenIds) ? step.decisionEval.chosenIds : [];
+    const suit = step.decisionEval?.chosenSuit || SUITS[0];
+    return { id: `swap-${suit}`, type: 'swap_three', suit, tileIds: ids, label: step.label || '换三张', isActual: true };
+  }
   if (step.type === 'PICK_VOID') {
     const suit = extractActualVoidSuit(step) || SUITS[0];
     return { id: `void-${suit}`, type: 'pick_void', suit, label: `定缺：${SUIT_META[suit].name}`, isActual: true };
@@ -3142,7 +3269,17 @@ export function reEvaluateEpisodeWithStyle(episode, styleProfile) {
     const turnNumber = Math.max(1, Number(step.turnNumber) || rivers[0].length + 1);
 
     try {
-      if (step.type === 'PICK_VOID') {
+      if (step.type === 'SWAP_THREE') {
+        const chosenIds = Array.isArray(step.decisionEval?.chosenIds) ? step.decisionEval.chosenIds : [];
+        if (chosenIds.length === 3 && handTiles.length >= 3) {
+          clonedStep.decisionEval = evaluateSwapThreeDecision({
+            handTiles,
+            chosenIds,
+            direction: step.decisionEval?.direction || pickSwapDirection(before.dice?.d1 || 1, before.dice?.d2 || 1).id,
+            styleProfile: resolvedStyle,
+          });
+        }
+      } else if (step.type === 'PICK_VOID') {
         const chosenVoid = extractActualVoidSuit(step);
         if (chosenVoid && handTiles.length > 0) {
           clonedStep.decisionEval = evaluateVoidDecision({

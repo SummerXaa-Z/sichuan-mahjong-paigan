@@ -744,3 +744,93 @@ export function resolveZimoWinTile(handTiles, drawnTileId = null) {
   }
   return handTiles[handTiles.length - 1];
 }
+
+/**
+ * 记录一次实际落账的刮风下雨杠钱，供「呼叫转移」与「流局退税」严格零和结算使用
+ */
+export function recordKongPayout(kongPayouts, seat, kongType, transfers) {
+  if (!Array.isArray(kongPayouts) || !Array.isArray(transfers) || transfers.length === 0) return null;
+  const cleanTransfers = transfers
+    .filter((t) => t && Number.isInteger(t.from) && t.from >= 0 && t.from <= 3 && Number.isFinite(t.amount) && t.amount > 0)
+    .map((t) => ({ from: t.from, amount: Number(t.amount) }));
+  if (cleanTransfers.length === 0) return null;
+  const totalAmount = cleanTransfers.reduce((sum, t) => sum + t.amount, 0);
+  const entry = {
+    seat,
+    kongType: kongType === 'concealed' || kongType === 'add' ? kongType : 'point',
+    transfers: cleanTransfers,
+    totalAmount,
+    transferred: false,
+    refunded: false,
+  };
+  kongPayouts.push(entry);
+  return entry;
+}
+
+/**
+ * 四川血战「呼叫转移」：杠上炮时把放炮者刚收的最近一笔未转移杠钱转给胡牌者（一炮多响按逆时针首位）
+ */
+export function applyCallTransfer(scores, kongPayouts, fromSeat, winners) {
+  if (!Array.isArray(scores) || !Array.isArray(kongPayouts) || !Array.isArray(winners) || winners.length === 0) {
+    return null;
+  }
+  const ordered = sortWinnersBySeatOrder(fromSeat, winners);
+  const recipientSeat = ordered[0]?.seat;
+  if (!Number.isInteger(recipientSeat) || recipientSeat === fromSeat) return null;
+
+  for (let i = kongPayouts.length - 1; i >= 0; i--) {
+    const entry = kongPayouts[i];
+    if (!entry || entry.seat !== fromSeat || entry.transferred || entry.refunded) continue;
+    const amount = Number(entry.totalAmount) || 0;
+    if (amount <= 0) continue;
+    entry.transferred = true;
+    scores[fromSeat] -= amount;
+    scores[recipientSeat] += amount;
+    const deltas = [0, 0, 0, 0];
+    deltas[fromSeat] -= amount;
+    deltas[recipientSeat] += amount;
+    return {
+      amount,
+      fromSeat,
+      recipientSeat,
+      deltas,
+      summaryLine: `呼叫转移：${SEATS[fromSeat].short}杠上炮转出刚收杠钱 ${amount} 分给${SEATS[recipientSeat].short}`,
+    };
+  }
+  return null;
+}
+
+/**
+ * 四川血战「流局退税」：牌墙摸空流局时，未胡且未听牌（含花猪）玩家把本局未转移的杠钱原路退还付钱者
+ */
+export function applyTaxRefund(scores, kongPayouts, statusBySeat) {
+  const deltas = [0, 0, 0, 0];
+  const lines = [];
+  if (!Array.isArray(scores) || !Array.isArray(kongPayouts) || !(statusBySeat instanceof Map)) {
+    return { deltas, lines };
+  }
+
+  for (const [seat, st] of statusBySeat.entries()) {
+    if (!st || st.hasWait) continue;
+    let refundedTotal = 0;
+    for (const entry of kongPayouts) {
+      if (!entry || entry.seat !== seat || entry.transferred || entry.refunded) continue;
+      if (!Array.isArray(entry.transfers)) continue;
+      for (const tr of entry.transfers) {
+        if (!tr || !Number.isInteger(tr.from) || tr.from < 0 || tr.from > 3) continue;
+        const amt = Number(tr.amount) || 0;
+        if (amt <= 0) continue;
+        scores[seat] -= amt;
+        scores[tr.from] += amt;
+        deltas[seat] -= amt;
+        deltas[tr.from] += amt;
+        refundedTotal += amt;
+      }
+      entry.refunded = true;
+    }
+    if (refundedTotal > 0) {
+      lines.push(`${SEATS[seat].label} 流局未听牌退税，原路退还本局杠钱共 ${refundedTotal} 分`);
+    }
+  }
+  return { deltas, lines };
+}

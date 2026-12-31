@@ -39,6 +39,9 @@ import {
   sortWinnersBySeatOrder,
   findQiangGangWinners,
   resolveZimoWinTile,
+  recordKongPayout,
+  applyCallTransfer,
+  applyTaxRefund,
 } from './rules.js';
 import { normalizeSeed, createRng, rollDiceWithRng } from './rng.js';
 import {
@@ -59,6 +62,7 @@ import {
 import {
   evaluateOpeningDecision,
   evaluateSortingDecision,
+  evaluateSwapThreeDecision,
   evaluateVoidDecision,
   evaluateDiscardDecision,
   evaluateClaimDecision,
@@ -124,6 +128,8 @@ function loadSettings() {
           autoSort: prefs.autoSort,
           fastForwardAfterHu: prefs.fastForwardAfterHu,
           swapThree: Boolean(parsed.swapThree),
+          taxRefund: typeof parsed.taxRefund === 'boolean' ? parsed.taxRefund : true,
+          callTransfer: typeof parsed.callTransfer === 'boolean' ? parsed.callTransfer : true,
         };
       }
     }
@@ -135,6 +141,8 @@ function loadSettings() {
     dealerRule: 'self',
     ...tableDefaults,
     swapThree: false,
+    taxRefund: true,
+    callTransfer: true,
   };
 }
 
@@ -145,11 +153,22 @@ function saveSettings(
   autoSort = state.autoSort,
   fastForwardAfterHu = state.fastForwardAfterHu,
   swapThree = state.swapThree,
+  taxRefund = state.taxRefund,
+  callTransfer = state.callTransfer,
 ) {
   try {
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ countRule, dealerRule, tableMode, autoSort, fastForwardAfterHu, swapThree }),
+      JSON.stringify({
+        countRule,
+        dealerRule,
+        tableMode,
+        autoSort,
+        fastForwardAfterHu,
+        swapThree,
+        taxRefund,
+        callTransfer,
+      }),
     );
   } catch {
     // ignore
@@ -288,6 +307,9 @@ const state = {
   autoSort: savedSettings.autoSort, // boolean（自动桌下是否自动按花色理牌）
   fastForwardAfterHu: savedSettings.fastForwardAfterHu,
   swapThree: Boolean(savedSettings.swapThree),
+  taxRefund: savedSettings.taxRefund !== false,
+  callTransfer: savedSettings.callTransfer !== false,
+  kongPayouts: [],
   swapDone: false,
   swapSelectedIds: [],
   swapSummary: null,
@@ -385,6 +407,8 @@ const dom = {
   btnFastForward: document.getElementById('btn-fast-forward'),
   settingAutoSort: document.getElementById('setting-auto-sort'),
   settingSwapThree: document.getElementById('setting-swap-three'),
+  settingTaxRefund: document.getElementById('setting-tax-refund'),
+  settingCallTransfer: document.getElementById('setting-call-transfer'),
   die1: document.getElementById('die-1'),
   die2: document.getElementById('die-2'),
   diceSummary: document.getElementById('dice-summary'),
@@ -637,6 +661,12 @@ function syncTableModeUI() {
   }
   if (dom.settingSwapThree) {
     dom.settingSwapThree.value = state.swapThree ? 'on' : 'off';
+  }
+  if (dom.settingTaxRefund) {
+    dom.settingTaxRefund.value = state.taxRefund ? 'on' : 'off';
+  }
+  if (dom.settingCallTransfer) {
+    dom.settingCallTransfer.value = state.callTransfer ? 'on' : 'off';
   }
   if (dom.btnMobileAutoSort) {
     dom.btnMobileAutoSort.textContent = `自动理牌：${state.autoSort ? '开' : '关'}`;
@@ -1682,6 +1712,7 @@ function startNewRound(customSeedStr = '') {
   state.rivers = [[], [], [], []];
   state.voidSuits = [null, null, null, null];
   state.huRecords = [];
+  state.kongPayouts = [];
   state.roundStartScores = [...state.scores];
   state.turnSeat = state.dealerSeat;
   state.turnCount = 0;
@@ -2033,13 +2064,19 @@ function handleConfirmSwapThree() {
   }
 
   const beforeSnap = createBoardSnapshot(state);
+  const dir = pickSwapDirection(state.dice?.d1 || 1, state.dice?.d2 || 1);
+  const swapEval = evaluateSwapThreeDecision({
+    handTiles: state.hands[0],
+    chosenIds: state.swapSelectedIds,
+    direction: dir,
+    styleProfile: getActiveStyleProfile(),
+  });
   const selections = [
     [...state.swapSelectedIds],
     chooseAiSwapThree(state.hands[1]).tileIds,
     chooseAiSwapThree(state.hands[2]).tileIds,
     chooseAiSwapThree(state.hands[3]).tileIds,
   ];
-  const dir = pickSwapDirection(state.dice?.d1 || 1, state.dice?.d2 || 1);
   const result = executeSwapThree(state.hands, selections, dir);
 
   state.hands = result.nextHands;
@@ -2055,16 +2092,18 @@ function handleConfirmSwapThree() {
   recordTrajectoryStep({
     type: 'SWAP_THREE',
     actorSeat: 0,
-    label: `换三张（${dir.short}）`,
-    detail: state.swapSummary,
+    label: `换三张（${dir.short} · ${givenText}）`,
+    detail: `${state.swapSummary} · ${swapEval.summary}`,
     beforeSnapshot: beforeSnap,
     afterSnapshot: createBoardSnapshot(state),
+    decisionEval: swapEval,
   });
 
   sound.playCorrect();
   sound.vibrate?.([14, 24, 14]);
   showTableCallout(`${dir.short}换三张！`, 'pong');
-  showToast(`${state.swapSummary}，现在请选定缺`, 'success', 3200);
+  const evalHint = state.coachMode === 'coach' ? ` · 评 ${swapEval.grade}(${swapEval.score}分)` : '';
+  showToast(`${state.swapSummary}${evalHint}，现在请选定缺`, 'success', 3400);
   renderPlayerHand();
   renderAll();
 }
@@ -2426,14 +2465,17 @@ function handleSelfAction(action, code) {
     state.hands[0] = state.hands[0].filter((t) => t.code !== code);
     state.melds[0].push({ type: 'concealed_kong', tiles });
     const deltas = [0, 0, 0, 0];
+    const transfers = [];
     for (let s = 1; s <= 3; s++) {
       if (!state.huRecords.some((r) => r.seat === s)) {
         state.scores[s] -= 2;
         state.scores[0] += 2;
         deltas[s] -= 2;
         deltas[0] += 2;
+        transfers.push({ from: s, amount: 2 });
       }
     }
+    recordKongPayout(state.kongPayouts, 0, 'concealed', transfers);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     showTableCallout('暗杠下雨！', 'kong');
@@ -2505,14 +2547,17 @@ function handleSelfAction(action, code) {
     meld.type = 'kong';
     meld.tiles.push(tile);
     const deltas = [0, 0, 0, 0];
+    const transfers = [];
     for (let s = 1; s <= 3; s++) {
       if (!state.huRecords.some((r) => r.seat === s)) {
         state.scores[s] -= 1;
         state.scores[0] += 1;
         deltas[s] -= 1;
         deltas[0] += 1;
+        transfers.push({ from: s, amount: 1 });
       }
     }
+    recordKongPayout(state.kongPayouts, 0, 'add', transfers);
     showScoreDeltas(deltas);
     sound.playClaim('kong');
     sound.vibrate?.([15, 25, 15]);
@@ -2594,7 +2639,7 @@ function resolveAfterDiscard(discardSeat, tile, wasAfterKong) {
   }
 
   if (aiHuList.length > 0) {
-    processAiHuList(discardSeat, tile, aiHuList);
+    processAiHuList(discardSeat, tile, aiHuList, wasAfterKong);
     return;
   }
 
@@ -2636,14 +2681,17 @@ function completeAiAddKong(seat, kongCode, tile, beforeSnap = null) {
   m.type = 'kong';
   m.tiles.push(removed);
   const deltas = [0, 0, 0, 0];
+  const transfers = [];
   for (let s = 0; s < 4; s++) {
     if (s !== seat && !state.huRecords.some((r) => r.seat === s)) {
       state.scores[s] -= 1;
       state.scores[seat] += 1;
       deltas[s] -= 1;
       deltas[seat] += 1;
+      transfers.push({ from: s, amount: 1 });
     }
   }
+  recordKongPayout(state.kongPayouts, seat, 'add', transfers);
   showScoreDeltas(deltas);
   showTableCallout(`${SEATS[seat].short} 刮风！`, 'kong');
   showToast(`${SEATS[seat].label} 补杠刮风`, 'info', 1600);
@@ -2667,7 +2715,7 @@ function handlePlayerClaim(claimType) {
   if (state.phase !== 'CLAIM_PROMPT' || !state.pendingClaim) return;
   const beforeSnap = createBoardSnapshot(state);
   const evalCtx = buildEvalTableContext();
-  const { discardSeat, tile, aiHuList, options, isQiangGang, kongCode } = state.pendingClaim;
+  const { discardSeat, tile, aiHuList, options, isQiangGang, kongCode, wasAfterKong } = state.pendingClaim;
 
   const claimEval = evaluateClaimDecision({
     handTiles: state.hands[0],
@@ -2705,6 +2753,7 @@ function handlePlayerClaim(claimType) {
         decisionEval: claimEval,
       },
       Boolean(isQiangGang),
+      Boolean(wasAfterKong),
     );
     return;
   }
@@ -2734,7 +2783,7 @@ function handlePlayerClaim(claimType) {
       return;
     }
     if (aiHuList.length > 0) {
-      processAiHuList(discardSeat, tile, aiHuList);
+      processAiHuList(discardSeat, tile, aiHuList, wasAfterKong);
       return;
     }
     for (let offset = 1; offset <= 3; offset++) {
@@ -2798,6 +2847,7 @@ function handlePlayerClaim(claimType) {
     state.melds[0].push({ type: 'kong', tiles: [...taken, tile] });
     state.scores[discardSeat] -= 2;
     state.scores[0] += 2;
+    recordKongPayout(state.kongPayouts, 0, 'point', [{ from: discardSeat, amount: 2 }]);
     const deltas = [0, 0, 0, 0];
     deltas[discardSeat] = -2;
     deltas[0] = 2;
@@ -2884,6 +2934,7 @@ function executeAiMingKong(seat, discardSeat, tile) {
     state.melds[seat].push({ type: 'kong', tiles: [...taken, tile] });
     state.scores[discardSeat] -= 2;
     state.scores[seat] += 2;
+    recordKongPayout(state.kongPayouts, seat, 'point', [{ from: discardSeat, amount: 2 }]);
     const deltas = [0, 0, 0, 0];
     deltas[discardSeat] = -2;
     deltas[seat] = 2;
@@ -2908,14 +2959,14 @@ function executeAiMingKong(seat, discardSeat, tile) {
   }, getTimingDelays().aiClaimMs);
 }
 
-function processAiHuList(discardSeat, tile, aiHuList) {
+function processAiHuList(discardSeat, tile, aiHuList, wasAfterKong = false) {
   schedule(() => {
     state.rivers[discardSeat].pop();
     aiHuList.forEach((item, idx) => {
       state.hands[item.seat].push(idx === 0 ? tile : { ...tile, id: `${tile.id}__hu${item.seat}` });
     });
     showTableCallout(aiHuList.length > 1 ? '一炮多响！' : `${SEATS[aiHuList[0].seat].short} 胡！`, 'hu');
-    recordMultiplePointHu(discardSeat, tile, aiHuList);
+    recordMultiplePointHu(discardSeat, tile, aiHuList, null, false, Boolean(wasAfterKong));
   }, getTimingDelays().aiClaimMs);
 }
 
@@ -2976,7 +3027,14 @@ function recordHu(winnerSeat, fromSeat, tile, winRes, customStep = null) {
   }
 }
 
-function recordMultiplePointHu(fromSeat, tile, winners, customStep = null, isQiangGang = false) {
+function recordMultiplePointHu(
+  fromSeat,
+  tile,
+  winners,
+  customStep = null,
+  isQiangGang = false,
+  isGangShangPao = false,
+) {
   sound.playClaim('hu');
   const orderedWinners = sortWinnersBySeatOrder(fromSeat, winners);
   const names = [];
@@ -2998,13 +3056,22 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null, isQia
     }
   }
 
+  let callTransferNote = '';
+  if (state.callTransfer && !isQiangGang && isGangShangPao) {
+    const ct = applyCallTransfer(state.scores, state.kongPayouts, fromSeat, orderedWinners);
+    if (ct) {
+      for (let s = 0; s < 4; s++) deltas[s] += ct.deltas[s];
+      callTransferNote = ` · ${ct.summaryLine}`;
+    }
+  }
+
   showScoreDeltas(deltas);
   const huKindLabel = isQiangGang ? '抢杠胡' : '接炮胡';
   recordTrajectoryStep({
     type: customStep?.stepType || 'HU',
     actorSeat: customStep ? 0 : orderedWinners[0].seat,
     label: customStep?.label || (orderedWinners.length > 1 ? `一炮多响：${names.join(' / ')}` : `${names[0]} ${huKindLabel}`),
-    detail: customStep?.detail || '',
+    detail: `${customStep?.detail || ''}${callTransferNote}`.replace(/^ · /, ''),
     tile,
     beforeSnapshot: customStep?.beforeSnapshot || null,
     afterSnapshot: createBoardSnapshot(state),
@@ -3012,9 +3079,9 @@ function recordMultiplePointHu(fromSeat, tile, winners, customStep = null, isQia
   });
 
   showToast(
-    orderedWinners.length > 1 ? `一炮多响！${names.join(' / ')}` : `${names[0]} ${isQiangGang ? '抢杠胡' : '胡牌'}！`,
+    `${orderedWinners.length > 1 ? `一炮多响！${names.join(' / ')}` : `${names[0]} ${isQiangGang ? '抢杠胡' : '胡牌'}！`}${callTransferNote}`,
     'success',
-    3000,
+    3200,
   );
   renderPlayerHand();
   renderAll();
@@ -3106,14 +3173,17 @@ function runAiDrawTurn(seat, fromTail = false) {
             state.hands[seat] = state.hands[seat].filter((t) => t.code !== kong.code);
             state.melds[seat].push({ type: 'concealed_kong', tiles });
             const deltas = [0, 0, 0, 0];
+            const transfers = [];
             for (let s = 0; s < 4; s++) {
               if (s !== seat && !state.huRecords.some((r) => r.seat === s)) {
                 state.scores[s] -= 2;
                 state.scores[seat] += 2;
                 deltas[s] -= 2;
                 deltas[seat] += 2;
+                transfers.push({ from: s, amount: 2 });
               }
             }
+            recordKongPayout(state.kongPayouts, seat, 'concealed', transfers);
             showScoreDeltas(deltas);
             showTableCallout(`${SEATS[seat].short} 下雨！`, 'kong');
             showToast(`${SEATS[seat].label} 暗杠下雨`, 'info', 1600);
@@ -3186,7 +3256,13 @@ function runAiDiscardTurn(seat, wasAfterKong = false) {
     if (state.phase !== 'PLAY_DISCARD' || state.turnSeat !== seat) return;
     const beforeSnap = createBoardSnapshot(state);
     const vis = getVisibleTileCounts(state.hands, state.melds, state.rivers, seat);
-    const discardIdx = chooseAiDiscard(state.hands[seat], state.melds[seat], state.voidSuits[seat], vis);
+    const aiTableCtx = {
+      remainingWall: state.wallState ? getRemainingWallCount(state.wallState) : 0,
+      rivers: state.rivers,
+      opponentMelds: [1, 2, 3].map((off) => state.melds[(seat + off) % 4]),
+      opponentVoids: [1, 2, 3].map((off) => state.voidSuits[(seat + off) % 4]),
+    };
+    const discardIdx = chooseAiDiscard(state.hands[seat], state.melds[seat], state.voidSuits[seat], vis, aiTableCtx);
     const [tile] = state.hands[seat].splice(discardIdx, 1);
     state.rivers[seat].push(tile);
     state.lastDiscard = { seat, tile, wasAfterKong };
@@ -3243,17 +3319,25 @@ function finishRoundByExhaustion() {
       }
     }
   }
+  if (state.taxRefund) {
+    const tr = applyTaxRefund(state.scores, state.kongPayouts, statusBySeat);
+    for (let s = 0; s < 4; s++) auditDeltas[s] += tr.deltas[s];
+    auditLines.push(...tr.lines);
+  }
   showScoreDeltas(auditDeltas);
 
   recordTrajectoryStep({
     type: 'EXHAUSTION',
     actorSeat: state.turnSeat,
-    label: '牌墙摸空流局（查花猪/查大叫）',
+    label: state.taxRefund ? '牌墙摸空流局（查花猪/查大叫/退税）' : '牌墙摸空流局（查花猪/查大叫）',
     detail: auditLines.join('；') || '无人花猪且均未赔付',
     afterSnapshot: createBoardSnapshot(state),
   });
 
-  finishFullRound('牌墙摸空流局！已完成查花猪 / 查大叫', auditLines);
+  finishFullRound(
+    state.taxRefund ? '牌墙摸空流局！已完成查花猪 / 查大叫 / 退税' : '牌墙摸空流局！已完成查花猪 / 查大叫',
+    auditLines,
+  );
 }
 
 function finalizeAndStoreEpisode(headline) {
@@ -3461,6 +3545,9 @@ function loadForkIntoLiveTable(episode, stepIndex, altAction = null) {
   state.rivers = snap.rivers.map((r) => r.map((t) => ({ ...t })));
   state.voidSuits = [...snap.voidSuits];
   state.huRecords = snap.huRecords.map((r) => ({ ...r }));
+  state.taxRefund = typeof snap.taxRefund === 'boolean' ? snap.taxRefund : state.taxRefund;
+  state.callTransfer = typeof snap.callTransfer === 'boolean' ? snap.callTransfer : state.callTransfer;
+  state.kongPayouts = Array.isArray(snap.kongPayouts) ? JSON.parse(JSON.stringify(snap.kongPayouts)) : [];
   state.wallStacks = fork.wallStacks;
   state.wallState = fork.wallState;
   state.dice = snap.dice ? { ...snap.dice } : { d1: 1, d2: 1 };
@@ -3533,7 +3620,10 @@ function loadForkIntoLiveTable(episode, stepIndex, altAction = null) {
   // 如果指定了替代动作，立即落地；若接管在 AI 回合，则自动唤醒 AI 继续推演防止牌桌假死
   if (altAction) {
     schedule(() => {
-      if (altAction.type === 'pick_void' && altAction.suit && state.phase === 'SORT_AND_VOID') {
+      if (altAction.type === 'swap_three' && Array.isArray(altAction.tileIds) && state.phase === 'SWAP_THREE') {
+        state.swapSelectedIds = [...altAction.tileIds];
+        handleConfirmSwapThree();
+      } else if (altAction.type === 'pick_void' && altAction.suit && state.phase === 'SORT_AND_VOID') {
         handlePlayerPickVoid(altAction.suit);
       } else if (altAction.type === 'discard' && state.phase === 'PLAY_DISCARD' && state.turnSeat === 0) {
         const match =
@@ -3578,6 +3668,9 @@ function resumeSavedLiveSession(session) {
   state.coachMode = session.coachMode === 'strict' ? 'strict' : 'coach';
   state.swapThree = Boolean(session.swapThree);
   state.swapDone = Boolean(session.swapDone);
+  state.taxRefund = typeof session.taxRefund === 'boolean' ? session.taxRefund : state.taxRefund;
+  state.callTransfer = typeof session.callTransfer === 'boolean' ? session.callTransfer : state.callTransfer;
+  state.kongPayouts = Array.isArray(session.kongPayouts) ? JSON.parse(JSON.stringify(session.kongPayouts)) : [];
   state.swapSelectedIds = [];
   state.swapSummary = session.swapSummary || null;
 
@@ -3821,6 +3914,26 @@ function bindGlobalEvents() {
     syncTableModeUI();
     showToast(
       state.swapThree ? '已开启四川「换三张」（开局发牌后生效）' : '已关闭「换三张」（发牌后直接定缺）',
+      'info',
+      2000,
+    );
+  });
+
+  dom.settingTaxRefund?.addEventListener('change', (e) => {
+    state.taxRefund = e.target.value === 'on';
+    saveSettings(state.countRule, state.dealerRule);
+    showToast(
+      state.taxRefund ? '已开启「流局退税」（流局未听牌/花猪退还本局杠钱）' : '已关闭「流局退税」',
+      'info',
+      2000,
+    );
+  });
+
+  dom.settingCallTransfer?.addEventListener('change', (e) => {
+    state.callTransfer = e.target.value === 'on';
+    saveSettings(state.countRule, state.dealerRule);
+    showToast(
+      state.callTransfer ? '已开启「呼叫转移」（杠上炮转出刚收杠钱给胡家）' : '已关闭「呼叫转移」',
       'info',
       2000,
     );
@@ -4167,4 +4280,16 @@ startNewRound();
 state.pendingResumeSession = loadLiveSession();
 if (state.pendingResumeSession) {
   renderPhaseUI();
+}
+
+// 仅在安全上下文（HTTPS 或 localhost / 127.0.0.1）注册离线 PWA Service Worker
+if (
+  typeof navigator !== 'undefined' &&
+  'serviceWorker' in navigator &&
+  typeof location !== 'undefined' &&
+  (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')
+) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  });
 }

@@ -364,6 +364,7 @@ function isPlayerDecisionStep(step) {
   const type = getStepType(step);
   if (seat === 0) {
     return [
+      'swap_three',
       'void',
       'pick_void',
       'choose_void',
@@ -456,6 +457,7 @@ function getStepHeadline(step, idx) {
   }
   if (type.includes('deal')) return `${turnPrefix}抓牌发牌`;
   if (type.includes('sort')) return `${turnPrefix}手动理牌`;
+  if (type.includes('swap')) return `${turnPrefix}${seatName}换三张`;
   if (type.includes('void')) return `${turnPrefix}${seatName}定缺【${suitName(suit, true) || '花色'}】`;
   if (type.includes('draw')) return `${turnPrefix}${seatName}摸牌${seat === 0 ? tileStr : ''}`;
   if (type.includes('discard')) return `${turnPrefix}${seatName}出牌${tileStr}`;
@@ -2234,31 +2236,9 @@ function renderHabitProfileCardHtml(styleState, activeProfile) {
 
 // ---------- 低优先级兜底样式（位于 @layer，便于 review.css 无缝覆盖） ----------
 
-function hasExternalReviewStylesheet() {
-  if (typeof document === 'undefined') return false;
-  try {
-    if (typeof document.querySelector === 'function') {
-      if (document.querySelector('link[rel~="stylesheet"][href*="review.css"]')) {
-        return true;
-      }
-    }
-    if (document.styleSheets) {
-      for (const sheet of Array.from(document.styleSheets)) {
-        if (typeof sheet?.href === 'string' && sheet.href.includes('review.css')) {
-          return true;
-        }
-      }
-    }
-  } catch {
-    // 忽略跨域或受限样式表遍历异常
-  }
-  return false;
-}
-
 function ensureStudioStyles() {
   if (typeof document === 'undefined') return;
   if (document.getElementById(STYLE_ELEMENT_ID)) return;
-  if (hasExternalReviewStylesheet()) return;
   const style = document.createElement('style');
   style.id = STYLE_ELEMENT_ID;
   style.textContent = `
@@ -5694,10 +5674,12 @@ export class ReviewStudioUI {
             ${this.whatIfAlts
               .map((a) => {
                 const isSelected = a.key === this.selectedAltKey;
+                const suitVerb =
+                  a.raw?.type === 'swap_three' || String(a.label || '').startsWith('改换') ? '换' : '缺';
                 const visual = a.tile
                   ? renderMiniTileHtml(a.tile, { size: 'md', highlight: isSelected })
                   : a.suit && SUIT_META[a.suit]
-                    ? `<span class="rs-suit-seal" style="background:${SUIT_META[a.suit].color}">缺${escapeHtml(SUIT_META[a.suit].name)}</span>`
+                    ? `<span class="rs-suit-seal" style="background:${SUIT_META[a.suit].color}">${suitVerb}${escapeHtml(SUIT_META[a.suit].name)}</span>`
                     : `<span class="rs-suit-seal" style="background:#174c37">${escapeHtml(a.label.slice(0, 2))}</span>`;
                 const previewParts = [];
                 if (a.previewScore !== null) previewParts.push(`静态 ${Math.round(a.previewScore)}分`);

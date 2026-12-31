@@ -2,6 +2,7 @@
   "name": "牌感 · 四川血战麻将实战训练场",
   "short_name": "牌感麻将",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#0b1412",

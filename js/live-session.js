@@ -188,6 +188,32 @@ function serializeRecordedSteps(recorder) {
   return out;
 }
 
+function sanitizeKongPayouts(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const entry of rawList) {
+    if (!isPlainObject(entry)) continue;
+    if (!isValidSeat(entry.seat)) continue;
+    if (!Array.isArray(entry.transfers)) continue;
+    const transfers = [];
+    for (const tr of entry.transfers) {
+      if (!isPlainObject(tr) || !isValidSeat(tr.from) || !isFiniteNumber(tr.amount) || tr.amount <= 0) continue;
+      transfers.push({ from: tr.from, amount: Number(tr.amount) });
+    }
+    if (transfers.length === 0) continue;
+    const totalAmount = transfers.reduce((s, t) => s + t.amount, 0);
+    out.push({
+      seat: entry.seat,
+      kongType: entry.kongType === 'concealed' || entry.kongType === 'add' ? entry.kongType : 'point',
+      transfers,
+      totalAmount,
+      transferred: Boolean(entry.transferred),
+      refunded: Boolean(entry.refunded),
+    });
+  }
+  return out;
+}
+
 function countTakenSlots(stacks) {
   let taken = 0;
   for (const s of stacks) {
@@ -267,6 +293,9 @@ export function serializeLiveSession(state) {
         : isPlainObject(state.swapSummary)
           ? deepCloneJsonSafe(state.swapSummary)
           : null,
+    taxRefund: Boolean(state.taxRefund),
+    callTransfer: Boolean(state.callTransfer),
+    kongPayouts: sanitizeKongPayouts(state.kongPayouts),
     phase: state.phase,
     turnSeat: state.turnSeat,
     turnCount: Number.isInteger(state.turnCount) && state.turnCount >= 0 ? state.turnCount : 0,
@@ -618,6 +647,9 @@ export function validateLiveSession(raw) {
         : isPlainObject(raw.swapSummary)
           ? deepCloneJsonSafe(raw.swapSummary)
           : null,
+    taxRefund: Boolean(raw.taxRefund),
+    callTransfer: Boolean(raw.callTransfer),
+    kongPayouts: sanitizeKongPayouts(raw.kongPayouts),
     phase: raw.phase,
     turnSeat: raw.turnSeat,
     turnCount: raw.turnCount ?? 0,

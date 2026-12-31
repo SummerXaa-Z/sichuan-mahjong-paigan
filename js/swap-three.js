@@ -333,6 +333,133 @@ export function chooseAiSwapThree(handTiles) {
   };
 }
 
+function findBestThreeInSuit(suitTiles) {
+  const sorted = suitTiles.slice().sort(compareTileOrder);
+  if (sorted.length === 3) {
+    return { tiles: sorted, tileIds: sorted.map((t) => t.id) };
+  }
+  const totalCounts = buildRankCounts(sorted);
+  const keptCounts = totalCounts.slice();
+  const givenCounts = Array(10).fill(0);
+  const seenTriples = new Set();
+
+  let bestCombo = sorted.slice(0, 3);
+  let bestObjective = -Infinity;
+  let bestEdgeBias = -Infinity;
+
+  const n = sorted.length;
+  for (let i = 0; i < n - 2; i++) {
+    const t1 = sorted[i];
+    for (let j = i + 1; j < n - 1; j++) {
+      const t2 = sorted[j];
+      for (let k = j + 1; k < n; k++) {
+        const t3 = sorted[k];
+        const tripleKey = `${t1.rank}-${t2.rank}-${t3.rank}`;
+        if (seenTriples.has(tripleKey)) continue;
+        seenTriples.add(tripleKey);
+
+        keptCounts[t1.rank]--;
+        keptCounts[t2.rank]--;
+        keptCounts[t3.rank]--;
+        givenCounts[t1.rank]++;
+        givenCounts[t2.rank]++;
+        givenCounts[t3.rank]++;
+
+        const keptScore = scoreSingleSuitCounts(keptCounts);
+        const givenScore = scoreSingleSuitCounts(givenCounts);
+        const objective = keptScore - 0.1 * givenScore;
+        const edgeBias = Math.abs(t1.rank - 5) + Math.abs(t2.rank - 5) + Math.abs(t3.rank - 5);
+
+        if (
+          objective > bestObjective + 1e-9 ||
+          (Math.abs(objective - bestObjective) <= 1e-9 && edgeBias > bestEdgeBias)
+        ) {
+          bestObjective = objective;
+          bestEdgeBias = edgeBias;
+          bestCombo = [t1, t2, t3];
+        }
+
+        keptCounts[t1.rank]++;
+        keptCounts[t2.rank]++;
+        keptCounts[t3.rank]++;
+        givenCounts[t1.rank]--;
+        givenCounts[t2.rank]--;
+        givenCounts[t3.rank]--;
+      }
+    }
+  }
+  return { tiles: bestCombo.slice(), tileIds: bestCombo.map((t) => t.id) };
+}
+
+/**
+ * 评估手牌中某组同花色 3 张换牌方案的战略分值（用于换三张评测与复盘对比）
+ */
+export function scoreSwapCombo(handTiles, selectedIds) {
+  const check = validateSwapSelection(handTiles, selectedIds);
+  if (!check.valid) return null;
+  const suit = check.suit;
+  const suitTiles = handTiles.filter((t) => t.suit === suit);
+  const selectedSet = new Set(selectedIds);
+  const keptTiles = suitTiles.filter((t) => !selectedSet.has(t.id));
+
+  const beforeCounts = buildRankCounts(suitTiles);
+  const keptCounts = buildRankCounts(keptTiles);
+  const givenCounts = buildRankCounts(check.tiles);
+
+  const meldsBefore = maxMeldsInSuitCounts(beforeCounts.slice());
+  const meldsKept = maxMeldsInSuitCounts(keptCounts.slice());
+  const breaksMeld = meldsKept < meldsBefore;
+
+  const suitBefore = scoreSingleSuitCounts(beforeCounts);
+  const suitKept = scoreSingleSuitCounts(keptCounts);
+  const givenScore = scoreSingleSuitCounts(givenCounts);
+  const structLoss = Math.max(0, suitBefore - suitKept);
+
+  const suitCount = suitTiles.length;
+  const remCount = keptTiles.length;
+  const shortBonus =
+    remCount === 0
+      ? 42
+      : remCount === 1
+        ? 24
+        : remCount === 2
+          ? 10
+          : Math.max(-8, 4 - (remCount - 2) * 3);
+
+  const lossWeight = remCount === 0 ? 0.45 : 1.05;
+  const edgeBias = check.tiles.reduce((acc, t) => acc + Math.abs(t.rank - 5), 0);
+  const rawValue = shortBonus - structLoss * lossWeight - givenScore * 0.35 + edgeBias * 0.4;
+
+  const sortedTiles = check.tiles.slice().sort(compareTileOrder);
+  return {
+    suit,
+    suitCount,
+    remCount,
+    tileIds: sortedTiles.map((t) => t.id),
+    tiles: sortedTiles,
+    breaksMeld,
+    structLoss: Number(structLoss.toFixed(1)),
+    givenScore: Number(givenScore.toFixed(1)),
+    rawValue: Number(rawValue.toFixed(2)),
+  };
+}
+
+/**
+ * 枚举每门满足 >= 3 张的可换花色及其门内最优 3 张换牌方案（按战略分降序）
+ */
+export function evaluateSwapSuitChoices(handTiles) {
+  const eligible = findEligibleSwapSuits(handTiles);
+  const results = [];
+  for (const suit of eligible) {
+    const suitTiles = handTiles.filter((t) => t.suit === suit);
+    const best = findBestThreeInSuit(suitTiles);
+    const scored = scoreSwapCombo(handTiles, best.tileIds);
+    if (scored) results.push(scored);
+  }
+  results.sort((a, b) => b.rawValue - a.rawValue);
+  return results;
+}
+
 /**
  * 原子执行四家「换三张」：
  * 校验四家各自选牌合法后，按指定方向同时移除各家送出的 3 张牌，

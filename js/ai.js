@@ -3,8 +3,9 @@
  * 负责：定缺选择、出牌评估（先清缺门、保留搭子/对子、尽量听牌）、碰/杠决策
  */
 
-import { SUITS } from './tiles.js';
+import { SUITS, tileCode } from './tiles.js';
 import { evaluateWin, findWaitingTiles } from './rules.js';
+import { computeShanten } from './evaluator.js';
 
 /**
  * AI 选择定缺花色（选张数最少、且成搭质量最弱的一门）
@@ -62,22 +63,118 @@ function getSeenCount(visibleCounts, code) {
   return visibleCounts[code] || 0;
 }
 
+function scoreAiDiscardSafety(tile, visibleCounts, tableContext) {
+  let safety = 55;
+  const code = tile.code;
+  const suit = tile.suit;
+  const rank = tile.rank;
+
+  const oppMelds = Array.isArray(tableContext?.opponentMelds) ? tableContext.opponentMelds : [];
+  const oppVoids = Array.isArray(tableContext?.opponentVoids) ? tableContext.opponentVoids : [];
+  const rivers = Array.isArray(tableContext?.rivers) ? tableContext.rivers : [];
+  const remainingWall = Number.isFinite(tableContext?.remainingWall) ? tableContext.remainingWall : 40;
+
+  let seenInRivers = 0;
+  for (const r of rivers) {
+    if (!Array.isArray(r)) continue;
+    for (const t of r) {
+      if (t?.code === code) seenInRivers++;
+    }
+  }
+  let seenInOppMelds = 0;
+  let maxOppMelds = 0;
+  let flushThreat = 0;
+  for (const om of oppMelds) {
+    if (!Array.isArray(om)) continue;
+    if (om.length > maxOppMelds) maxOppMelds = om.length;
+    const meldSuits = new Set();
+    for (const m of om) {
+      if (!m || m.type === 'concealed_kong') continue;
+      for (const t of m.tiles || []) {
+        if (t?.suit) meldSuits.add(t.suit);
+        if (t?.code === code) seenInOppMelds++;
+      }
+    }
+    if (om.length >= 2 && meldSuits.size === 1 && meldSuits.has(suit)) {
+      flushThreat = Math.max(flushThreat, om.length);
+    }
+  }
+
+  let voidOpps = 0;
+  for (const v of oppVoids) {
+    if (v === suit) voidOpps++;
+  }
+  if (oppVoids.length >= 3 && voidOpps >= 3) {
+    return { safety: 96, maxOppMelds, flushThreat, remainingWall };
+  }
+  safety += voidOpps * 8;
+
+  const seenOnTable = seenInRivers + seenInOppMelds;
+  const totalVisible = Math.max(seenOnTable, getSeenCount(visibleCounts, code));
+  if (seenOnTable >= 3) safety += 26;
+  else if (seenOnTable === 2) safety += 14;
+  else if (seenOnTable === 1) safety += 6;
+  else if (totalVisible >= 4) safety += 14;
+
+  const highPressure = remainingWall < 24 || maxOppMelds >= 2;
+  if (seenOnTable === 0) {
+    if (rank >= 4 && rank <= 6) safety -= highPressure ? 16 : 6;
+    else if (rank === 3 || rank === 7) safety -= highPressure ? 10 : 4;
+    else if (rank === 1 || rank === 9) safety += 5;
+  } else if (rank === 1 || rank === 9) {
+    safety += 4;
+  }
+
+  if (flushThreat >= 2 && seenOnTable < 3) {
+    safety -= flushThreat >= 3 ? 38 : 24;
+  }
+
+  return {
+    safety: Math.max(5, Math.min(99, safety)),
+    maxOppMelds,
+    flushThreat,
+    remainingWall,
+  };
+}
+
+function computeAiUkeire(remaining, melds, voidSuit, shantenAfter, visibleCounts) {
+  if (shantenAfter > 2) return 0;
+  let total = 0;
+  for (const suit of SUITS) {
+    if (suit === voidSuit) continue;
+    for (let rank = 1; rank <= 9; rank++) {
+      const code = tileCode(suit, rank);
+      const left = Math.max(0, 4 - getSeenCount(visibleCounts, code));
+      if (left <= 0) continue;
+      const nextSh = computeShanten([...remaining, { suit, rank, code }], melds, voidSuit).shanten;
+      if (nextSh < shantenAfter) total += left;
+    }
+  }
+  return total;
+}
+
 /**
  * AI 选择要打出的牌（返回 handTiles 中的索引）
  * @param {Array} handTiles
  * @param {Array} melds
  * @param {string|null} voidSuit
- * @param {Map<string, number>|Record<string, number>|null} [visibleCounts=null] 可选桌面可见张数，用于避开已绝张的死叫
+ * @param {Map<string, number>|Record<string, number>|null} [visibleCounts=null] 可选桌面可见张数，用于避开已绝张的死叫与计算有效进张
+ * @param {{ remainingWall?: number, rivers?: Array, opponentMelds?: Array, opponentVoids?: Array }|null} [tableContext=null]
  */
-export function chooseAiDiscard(handTiles, melds, voidSuit, visibleCounts = null) {
+export function chooseAiDiscard(handTiles, melds, voidSuit, visibleCounts = null, tableContext = null) {
   // 1. 血战硬规则：手上有缺门牌，必须先打缺门
   const voidIndices = [];
   for (let i = 0; i < handTiles.length; i++) {
     if (handTiles[i].suit === voidSuit) voidIndices.push(i);
   }
   if (voidIndices.length > 0) {
-    // 优先打边张缺门
+    const endgame = Number.isFinite(tableContext?.remainingWall) && tableContext.remainingWall < 24;
     voidIndices.sort((a, b) => {
+      if (endgame) {
+        const sa = scoreAiDiscardSafety(handTiles[a], visibleCounts, tableContext).safety;
+        const sb = scoreAiDiscardSafety(handTiles[b], visibleCounts, tableContext).safety;
+        if (sa !== sb) return sb - sa;
+      }
       const distA = Math.abs(handTiles[a].rank - 5);
       const distB = Math.abs(handTiles[b].rank - 5);
       return distB - distA;
@@ -85,20 +182,29 @@ export function chooseAiDiscard(handTiles, melds, voidSuit, visibleCounts = null
     return voidIndices[0];
   }
 
-  // 2. 无缺门：枚举打哪张后能直接听牌（优先活张叫口多、番数高，避开绝张死叫）
+  // 2. 无缺门：枚举打哪张后能直接听牌（优先活张叫口多、番数高，残局兼顾安全度，避开绝张死叫）
   let bestWaitIdx = -1;
-  let bestWaitScore = -1;
+  let bestWaitScore = -Infinity;
+  const seenWaitCodes = new Set();
   for (let i = 0; i < handTiles.length; i++) {
+    const code = handTiles[i].code;
+    if (seenWaitCodes.has(code)) continue;
+    seenWaitCodes.add(code);
     const remaining = handTiles.filter((_, idx) => idx !== i);
     const waits = findWaitingTiles(remaining, melds, voidSuit);
     if (waits.length > 0) {
-      const waitScore = visibleCounts
+      let waitScore = visibleCounts
         ? waits.reduce((acc, w) => {
             const left = Math.max(0, 4 - getSeenCount(visibleCounts, w.code));
             // 活张按剩余张数加权；绝张保留微弱分值以便无活叫时仍保住听牌防查叫
             return acc + (left > 0 ? left * (10 + w.multiplier) : 0.01 * w.multiplier);
           }, 0)
         : waits.reduce((acc, w) => acc + 10 + w.multiplier, 0);
+      if (tableContext) {
+        const sInfo = scoreAiDiscardSafety(handTiles[i], visibleCounts, tableContext);
+        const safeBonus = sInfo.remainingWall < 20 || sInfo.flushThreat >= 2 ? 0.3 : 0.06;
+        waitScore += sInfo.safety * safeBonus;
+      }
       if (waitScore > bestWaitScore) {
         bestWaitScore = waitScore;
         bestWaitIdx = i;
@@ -107,15 +213,60 @@ export function chooseAiDiscard(handTiles, melds, voidSuit, visibleCounts = null
   }
   if (bestWaitIdx !== -1) return bestWaitIdx;
 
-  // 3. 未听牌：贪心选打出后剩余结构分最高的那一张
-  let bestIdx = 0;
-  let bestScore = -Infinity;
+  // 3. 未听牌：基于精确向听 + 有效进张 + 结构决胜 + 残局清一色/生张避炮综合选牌
+  const candidates = [];
+  let minSh = 99;
+  const seenCodes = new Set();
   for (let i = 0; i < handTiles.length; i++) {
+    const tile = handTiles[i];
+    if (seenCodes.has(tile.code)) continue;
+    seenCodes.add(tile.code);
     const remaining = handTiles.filter((_, idx) => idx !== i);
-    const s = scoreHandStructure(remaining, voidSuit);
-    if (s > bestScore) {
-      bestScore = s;
-      bestIdx = i;
+    const sh = computeShanten(remaining, melds, voidSuit).shanten;
+    if (sh < minSh) minSh = sh;
+    candidates.push({ idx: i, tile, remaining, sh });
+  }
+
+  let bestIdx = candidates[0]?.idx ?? 0;
+  let bestScore = -Infinity;
+  const remWall = Number.isFinite(tableContext?.remainingWall) ? tableContext.remainingWall : 40;
+  const maxOppMeldsCtx = Array.isArray(tableContext?.opponentMelds)
+    ? Math.max(0, ...tableContext.opponentMelds.map((m) => (Array.isArray(m) ? m.length : 0)))
+    : 0;
+  const safetyByCode = new Map();
+  let maxFlushThreatCtx = 0;
+  if (tableContext || visibleCounts) {
+    for (const c of candidates) {
+      const sInfo = scoreAiDiscardSafety(c.tile, visibleCounts, tableContext);
+      safetyByCode.set(c.tile.code, sInfo);
+      if (sInfo.flushThreat > maxFlushThreatCtx) maxFlushThreatCtx = sInfo.flushThreat;
+    }
+  }
+  const endgameHighThreat = Boolean(tableContext) && remWall < 16 && maxOppMeldsCtx >= 2;
+  const tableSafeWeight =
+    maxFlushThreatCtx >= 3 && remWall < 18
+      ? 1.15
+      : maxFlushThreatCtx >= 2 || (remWall < 18 && maxOppMeldsCtx >= 2)
+        ? 0.55
+        : remWall < 24 || maxOppMeldsCtx >= 2
+          ? 0.25
+          : 0.06;
+
+  for (const c of candidates) {
+    if (c.sh > minSh + (endgameHighThreat ? 1 : 0)) continue;
+    const ukeire =
+      c.sh === minSh ? computeAiUkeire(c.remaining, melds, voidSuit, c.sh, visibleCounts) : 0;
+    const structScore = scoreHandStructure(c.remaining, voidSuit);
+    let score = -(c.sh - minSh) * 32 + ukeire * 2.2 + structScore * 0.22;
+
+    const sInfo = safetyByCode.get(c.tile.code);
+    if (sInfo) {
+      score += sInfo.safety * tableSafeWeight;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = c.idx;
     }
   }
   return bestIdx;

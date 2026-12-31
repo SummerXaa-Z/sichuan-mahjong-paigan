@@ -11,6 +11,12 @@
 
 import { SUITS, SUIT_META, parseTileCode, tileCode, tileShortLabel } from './tiles.js';
 import { evaluateWin, findWaitingTiles, hasVoidSuit, evaluateHandTidiness } from './rules.js';
+import {
+  chooseAiSwapThree,
+  evaluateSwapSuitChoices,
+  scoreSwapCombo,
+  pickSwapDirection,
+} from './swap-three.js';
 
 // ---------- 基础工具与常量 ----------
 
@@ -1674,6 +1680,155 @@ export function evaluateDiscardDecision({
   };
 }
 
+/**
+ * 评估四川「换三张」决策（按短门清空价值、本门结构保真与不送对手强搭综合评分）
+ */
+export function evaluateSwapThreeDecision({
+  handTiles = [],
+  chosenIds = [],
+  direction = null,
+  styleProfile = null,
+} = {}) {
+  const profile = normalizeStyleProfile(styleProfile);
+  const styleUsed = toStyleUsed(profile);
+  const dirInfo =
+    direction && typeof direction === 'object'
+      ? direction
+      : typeof direction === 'string'
+        ? { id: direction, short: direction === 'ccw' ? '逆时针' : direction === 'cw' ? '顺时针' : '对家换' }
+        : pickSwapDirection(1, 2);
+
+  const suitChoices = evaluateSwapSuitChoices(handTiles);
+  const aiBest = suitChoices.length > 0 ? chooseAiSwapThree(handTiles) : null;
+  const aiScored = aiBest ? scoreSwapCombo(handTiles, aiBest.tileIds) : null;
+  const chosenScored = scoreSwapCombo(handTiles, chosenIds);
+
+  if (!suitChoices.length || !chosenScored) {
+    return {
+      kind: 'swap_three',
+      score: 80,
+      grade: 'A',
+      isCriticalMistake: false,
+      chosenKey: '',
+      bestKey: '',
+      chosenSuit: null,
+      bestSuit: null,
+      chosenIds: Array.isArray(chosenIds) ? chosenIds.slice() : [],
+      bestIds: [],
+      chosenLabel: '换三张',
+      bestLabel: '换三张',
+      direction: dirInfo.id || 'ccw',
+      options: [],
+      summary: '换三张完成',
+      coachingTip: '优先换出最短、最弱的一门 3 张散牌，方便顺势定缺并保留两门强结构。',
+      styleUsed,
+    };
+  }
+
+  const makeKey = (item) => `${item.suit}:${item.tiles.map((t) => t.rank).join('')}`;
+  const makeLabel = (item) =>
+    `换3张${SUIT_META[item.suit].name}（${item.tiles.map(tileShortLabel).join('·')}）`;
+
+  // 合并每门最优候选 + AI 推荐 + 玩家实选，按牌型键去重
+  const byKey = new Map();
+  for (const item of suitChoices) {
+    byKey.set(makeKey(item), item);
+  }
+  if (aiScored && !byKey.has(makeKey(aiScored))) {
+    byKey.set(makeKey(aiScored), aiScored);
+  }
+  const chosenKey = makeKey(chosenScored);
+  if (!byKey.has(chosenKey)) {
+    byKey.set(chosenKey, chosenScored);
+  }
+
+  const rankedRaw = Array.from(byKey.values()).sort((a, b) => b.rawValue - a.rawValue);
+  const bestItem = rankedRaw[0];
+  const bestKey = makeKey(bestItem);
+  const bestRaw = bestItem.rawValue;
+
+  const toScore = (item) => {
+    const gap = Math.max(0, bestRaw - item.rawValue);
+    let s = Math.round(100 - gap * 1.15);
+    if (item.breaksMeld && !bestItem.breaksMeld && s > 70) {
+      s = Math.min(s, 68);
+    }
+    return clamp(s, 20, 100);
+  };
+
+  const buildReason = (item) => {
+    const sName = SUIT_META[item.suit].name;
+    if (item.remCount === 0) {
+      return `${sName}子仅 ${item.suitCount} 张，换走后直接清空成天然缺门，极大加快定缺清缺速度`;
+    }
+    if (item.breaksMeld) {
+      return `会拆散${sName}子已有成面子（损失结构分 ${item.structLoss}），还可能给对手送去强搭`;
+    }
+    if (item.remCount === 1) {
+      return `${sName}子仅剩 1 张，易作后续定缺门，同时保住另两门核心搭子`;
+    }
+    return `${sName}子原持 ${item.suitCount} 张（换后余 ${item.remCount} 张），换出边散张减少结构损失`;
+  };
+
+  const options = rankedRaw.map((item, idx) => {
+    const key = makeKey(item);
+    return {
+      key,
+      rank: idx + 1,
+      suit: item.suit,
+      tileIds: item.tileIds.slice(),
+      tiles: item.tiles.map((t) => ({ ...t })),
+      label: makeLabel(item),
+      score: toScore(item),
+      isBest: key === bestKey,
+      isActual: key === chosenKey,
+      reason: buildReason(item),
+    };
+  });
+
+  const chosenOpt = options.find((o) => o.key === chosenKey) || options[0];
+  const bestOpt = options[0];
+  const score = chosenOpt.score;
+  const grade = gradeFromScore(score);
+  const isCriticalMistake = score < 72 || (chosenScored.breaksMeld && !bestItem.breaksMeld && score < 80);
+
+  let summary = '';
+  let coachingTip = '';
+  if (chosenKey === bestKey || score >= 95) {
+    summary = `换三张最优：${chosenOpt.label}（${dirInfo.short || '换牌'}）`;
+    coachingTip = `${chosenOpt.reason}，起手战略方向非常准确。`;
+  } else if (chosenScored.suit === bestItem.suit) {
+    summary = `花色选对但单张可优化：实选 ${chosenOpt.label}，更推荐 ${bestOpt.label}`;
+    coachingTip = `选择换${SUIT_META[bestItem.suit].name}方向正确，但门内选牌尽量优先送出边张孤张，保留对子与中张连张（${bestOpt.label}）。`;
+  } else if (isCriticalMistake) {
+    summary = `换三张失误：${chosenOpt.label} 拆损主结构，建议改换 ${bestOpt.label}`;
+    coachingTip = `${chosenOpt.reason}。更优解是 ${bestOpt.label}（${bestOpt.reason}）。`;
+  } else {
+    summary = `换三张次优：实选 ${chosenOpt.label}，略逊于 ${bestOpt.label}`;
+    coachingTip = `${bestOpt.label} 更贴合“换走最短最弱门”的血战起手原则（${bestOpt.reason}）。`;
+  }
+
+  return {
+    kind: 'swap_three',
+    score,
+    grade,
+    isCriticalMistake,
+    chosenKey,
+    bestKey,
+    chosenSuit: chosenScored.suit,
+    bestSuit: bestItem.suit,
+    chosenIds: chosenScored.tileIds.slice(),
+    bestIds: bestItem.tileIds.slice(),
+    chosenLabel: chosenOpt.label,
+    bestLabel: bestOpt.label,
+    direction: dirInfo.id || 'ccw',
+    options,
+    summary,
+    coachingTip,
+    styleUsed,
+  };
+}
+
 // ---------- 4. evaluateVoidDecision ----------
 
 function scoreVoidOptionForStyle(opt, profile) {
@@ -2991,6 +3146,7 @@ export function summarizeEpisodeEval(decisionEntries = [], roundMeta = {}) {
   const byKind = {
     opening: [],
     sorting: [],
+    swap_three: [],
     void: [],
     discard: [],
     claim: [],
@@ -3020,6 +3176,13 @@ export function summarizeEpisodeEval(decisionEntries = [], roundMeta = {}) {
       if (rank === 1 || ev.chosenCode === ev.bestCode) top1Hits++;
       if (rank <= 2) top2Hits++;
       if ((ev.shantenDelta || 0) > 0 && ev.isCriticalMistake) backwardsShantenCount++;
+    } else if (kind === 'swap_three') {
+      matchEligible++;
+      const opts = Array.isArray(ev.options) ? ev.options : [];
+      const rankIdx = opts.findIndex((o) => o.key === ev.chosenKey);
+      const rank = rankIdx >= 0 ? rankIdx + 1 : ev.chosenKey === ev.bestKey ? 1 : 3;
+      if (rank === 1 || ev.chosenKey === ev.bestKey) top1Hits++;
+      if (rank <= 2) top2Hits++;
     } else if (kind === 'void') {
       matchEligible++;
       const opts = Array.isArray(ev.options) ? ev.options : [];
@@ -3052,7 +3215,7 @@ export function summarizeEpisodeEval(decisionEntries = [], roundMeta = {}) {
   else if (openAvg !== null) openingDim = openAvg;
   else if (sortAvg !== null) openingDim = sortAvg;
 
-  const voidDim = avg(byKind.void);
+  const voidDim = avg([...byKind.void, ...byKind.swap_three]);
   const efficiencyDim = avg(byKind.discard);
   const claimDim = avg([...byKind.claim, ...byKind.self_action]);
   const safetyDim = computeSafetyDimension(byKind.discard);
